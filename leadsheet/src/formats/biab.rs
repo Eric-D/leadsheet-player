@@ -2,6 +2,11 @@
 
 use crate::model::*;
 
+/// BiaB bakes a 4-beat lead-in into stored melody positions; the decoder
+/// subtracts it (and the encoder re-adds it) so the melody aligns with the
+/// chords. Matches MuseScore's `bb.cpp`: `tick -= 4 * bbDivision` (bbDivision=120).
+const MELODY_LEAD_IN: u32 = 4 * PPQ;
+
 fn read_title(data: &[u8]) -> Result<String, ParseError> {
     if data.len() < 2 {
         return Err(ParseError::TooShort);
@@ -84,7 +89,11 @@ fn read_melody(data: &[u8]) -> Vec<Note> {
                     && (1..=127).contains(&data[i + 6])
                     && (1..=4 * TICKS_PER_BAR).contains(&dur)
                 {
-                    let tick = u32::from_le_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]);
+                    // BiaB stores melody positions with a 4-beat lead-in baked in;
+                    // subtract it so the melody lines up with the chords (this is
+                    // exactly what MuseScore's bb.cpp does: `tick -= 4*bbDivision`).
+                    let tick = u32::from_le_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]])
+                        .saturating_sub(MELODY_LEAD_IN);
                     notes.push(Note { tick, pitch: data[i + 5], vel: data[i + 6], dur });
                 }
             }
@@ -106,7 +115,8 @@ fn read_melody_scan(data: &[u8]) -> Vec<Note> {
     let mut i = 0usize;
     while i + 12 <= n {
         if is_record(data, i) {
-            let tick = u32::from_le_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]);
+            let tick = u32::from_le_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]])
+                .saturating_sub(MELODY_LEAD_IN);
             let dur = u32::from_le_bytes([data[i + 8], data[i + 9], data[i + 10], data[i + 11]]);
             notes.push(Note { tick, pitch: data[i + 5], vel: data[i + 6], dur });
             i += 12;
@@ -815,12 +825,14 @@ pub fn encode(song: &Song) -> Vec<u8> {
     out.push(song.chorus_end.max(song.chorus_begin + 1).clamp(2, 250) as u8);
     out.push(song.choruses.clamp(1, 16) as u8);
 
-    // Melody as 12-byte note records, found by the scanner on decode.
+    // Melody as 12-byte note records, found by the scanner on decode. Re-add the
+    // 4-beat lead-in the decoder subtracts, so decode(encode(x)) == x.
     for n in &song.melody {
-        if n.tick >= 0x1_0000 {
+        let pos = n.tick + MELODY_LEAD_IN;
+        if pos >= 0x1_0000 {
             continue;
         }
-        out.extend_from_slice(&n.tick.to_le_bytes());
+        out.extend_from_slice(&pos.to_le_bytes());
         out.push(0x90);
         out.push(n.pitch);
         out.push(n.vel.max(1));
