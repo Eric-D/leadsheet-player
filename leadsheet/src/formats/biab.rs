@@ -61,26 +61,54 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 
 /// Decode the melody note array.
 ///
-/// Strategy: slide over the file looking for the verified 12-byte record
-/// signature and collect the longest run whose positions are monotonically
-/// non-decreasing. This is robust to where exactly the block starts and to
-/// stray bytes that happen to look like a record.
+/// The array is located by a 4-byte trailer at the very END of the file:
+/// `[eventStart: u16][eventCount: u16]` (little-endian). Each event is a fixed
+/// 12-byte record `[pos:u32][0x90][pitch][vel][flag][dur:u32]`. BOTH flag=1 and
+/// flag=0 records are melody notes — the flag=0 ones fall in the gaps between
+/// flag=1 notes (verified: they never overlap), i.e. real notes the old
+/// signature scan (which required flag=1) silently dropped. This exact,
+/// count-bounded read matches BiaB's own MIDI export note-for-note. If the
+/// trailer is implausible (older files / some .SGU), fall back to the scan.
 fn read_melody(data: &[u8]) -> Vec<Note> {
+    let n = data.len();
+    if n >= 4 {
+        let start = u16::from_le_bytes([data[n - 4], data[n - 3]]) as usize;
+        let count = u16::from_le_bytes([data[n - 2], data[n - 1]]) as usize;
+        if (0x20..n).contains(&start) && count > 0 && start + count * 12 <= n {
+            let mut notes = Vec::with_capacity(count);
+            for k in 0..count {
+                let i = start + k * 12;
+                let dur = u32::from_le_bytes([data[i + 8], data[i + 9], data[i + 10], data[i + 11]]);
+                if data[i + 4] == 0x90
+                    && (24..=127).contains(&data[i + 5])
+                    && (1..=127).contains(&data[i + 6])
+                    && (1..=4 * TICKS_PER_BAR).contains(&dur)
+                {
+                    let tick = u32::from_le_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]);
+                    notes.push(Note { tick, pitch: data[i + 5], vel: data[i + 6], dur });
+                }
+            }
+            // Trust the trailer only if it yielded essentially the whole array.
+            if notes.len() * 4 >= count * 3 {
+                notes.sort_by_key(|nrec| nrec.tick);
+                return notes;
+            }
+        }
+    }
+    read_melody_scan(data)
+}
+
+/// Fallback: slide over the file collecting every 12-byte record matching the
+/// verified note signature. Used when the end-of-file event pointer is absent.
+fn read_melody_scan(data: &[u8]) -> Vec<Note> {
     let n = data.len();
     let mut notes: Vec<Note> = Vec::new();
     let mut i = 0usize;
-
-    // Collect every record matching the verified signature. The signature is
-    // specific enough (0x90 marker + 0x01 flag + plausible pitch/velocity)
-    // that stray matches are rare; records may be separated by other events,
-    // so we skip non-matching bytes rather than requiring strict adjacency.
     while i + 12 <= n {
         if is_record(data, i) {
             let tick = u32::from_le_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]);
-            let pitch = data[i + 5];
-            let vel = data[i + 6];
             let dur = u32::from_le_bytes([data[i + 8], data[i + 9], data[i + 10], data[i + 11]]);
-            notes.push(Note { tick, pitch, vel, dur });
+            notes.push(Note { tick, pitch: data[i + 5], vel: data[i + 6], dur });
             i += 12;
         } else {
             i += 1;
@@ -224,8 +252,8 @@ mod tests {
         assert_eq!(s.style, "C_DESERT.STY");
         assert_eq!(s.tempo_bpm, 80);
         assert_eq!(s.key_pc, 7); // G
-        // MIDI export has 324 melody notes — effectively a full match.
-        assert_eq!(s.melody.len(), 323);
+        // Exact match with BiaB's MIDI export (324 melody notes).
+        assert_eq!(s.melody.len(), 324);
         // Progression with decoded chord types: G Em CMaj7 D6 G …
         assert_eq!(chord_at(&s, 1).text, "G");
         assert_eq!(chord_at(&s, 3).text, "Em");
