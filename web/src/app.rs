@@ -42,6 +42,8 @@ pub struct App {
     vol_melody: f32,
     vol_chords: f32,
     vol_bass: f32,
+    /// Debug: melody offset vs accompaniment, in bars (to check alignment by ear).
+    melody_shift_bars: i32,
     show_chords: bool,
     /// Show the instrument + volume rows (folded by default to save vertical
     /// space on phones/tablets in landscape).
@@ -95,6 +97,7 @@ impl App {
             vol_melody: 1.0,
             vol_chords: 0.8,
             vol_bass: 0.9,
+            melody_shift_bars: 0,
             show_chords: true,
             show_settings: false,
             cloud: cloud::Config::default(),
@@ -589,6 +592,22 @@ impl eframe::App for App {
                 if vol_changed {
                     self.apply_volumes();
                 }
+
+                // Debug: nudge the melody vs the accompaniment to check alignment.
+                ui.horizontal(|ui| {
+                    let mut sh = self.melody_shift_bars;
+                    if ui
+                        .add(egui::Slider::new(&mut sh, -4..=4).text("Décalage mélodie (mes.)"))
+                        .on_hover_text("Debug : aligner la mélodie sur les accords à l'oreille")
+                        .changed()
+                    {
+                        self.melody_shift_bars = sh;
+                        if let Some(a) = &mut self.audio {
+                            a.set_melody_shift(sh as i64 * leadsheet::TICKS_PER_BAR as i64);
+                        }
+                        self.reschedule_keep_pos();
+                    }
+                });
             }
             ui.add_space(4.0);
         });

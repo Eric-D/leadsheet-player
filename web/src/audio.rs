@@ -87,6 +87,9 @@ pub struct AudioEngine {
     scheduled: bool,
     /// Ticks in one form repetition (for looping the accompaniment).
     form_ticks: u32,
+    /// Debug: shift the melody by this many ticks vs the accompaniment, to pin
+    /// down a suspected melody/chord offset by ear.
+    melody_shift: i64,
     /// Notes computed but whose oscillator isn't created yet. We create them a
     /// few per frame so a (re)schedule never spikes the CPU, yet the whole song
     /// ends up in the audio graph — which keeps playing even if the tab is
@@ -160,6 +163,7 @@ impl AudioEngine {
             end_tick: 0,
             scheduled: false,
             form_ticks: 0,
+            melody_shift: 0,
             pending: Vec::new(),
         })
     }
@@ -172,6 +176,10 @@ impl AudioEngine {
     }
     pub fn set_master_gain(&self, v: f32) {
         self.ramp(&self.master.gain(), v);
+    }
+    /// Debug melody offset (ticks). Takes effect on the next (re)schedule.
+    pub fn set_melody_shift(&mut self, ticks: i64) {
+        self.melody_shift = ticks;
     }
     pub fn set_part_gains(&self, melody: f32, chords: f32, bass: f32) {
         self.ramp(&self.mel_bus.gain(), melody);
@@ -264,7 +272,8 @@ impl AudioEngine {
         if parts.melody_on {
             let instr = PRESETS[parts.melody_instr.min(PRESETS.len() - 1)];
             for n in &song.melody {
-                if let Some((when, dur)) = self.place(n.tick, n.dur, start_tick) {
+                let mt = (n.tick as i64 + self.melody_shift).max(0) as u32;
+                if let Some((when, dur)) = self.place(mt, n.dur, start_tick) {
                     let peak = 0.30 + (n.vel as f32 / 127.0) * 0.18;
                     self.pending.push(PendingNote { bus: BusKind::Melody, pitch: n.pitch, when, dur, peak, instr });
                 }
