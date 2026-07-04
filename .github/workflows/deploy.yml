@@ -28,12 +28,14 @@ jobs:
         with:
           ref: release
           path: stable
+          fetch-depth: 0 # full history + tags, for `git describe`
 
       - name: Checkout dev (main)
         uses: actions/checkout@v4
         with:
           ref: main
           path: dev
+          fetch-depth: 0
 
       - name: Add wasm target
         run: rustup target add wasm32-unknown-unknown
@@ -53,16 +55,16 @@ jobs:
 
       - name: Build stable -> /<repo>/
         run: |
-          SHA=$(git -C stable rev-parse --short HEAD)
+          TAG=$(git -C stable describe --tags --always)
           cd stable/web
-          export BUILD_INFO="$(date -u +%Y-%m-%d\ %H:%M) ${SHA} (release)"
+          export BUILD_INFO="${TAG} (release) · $(date -u +%Y-%m-%d)"
           trunk build --release --public-url "/${GITHUB_REPOSITORY#*/}/" --dist "$GITHUB_WORKSPACE/_site"
 
       - name: Build dev -> /<repo>/dev/
         run: |
-          SHA=$(git -C dev rev-parse --short HEAD)
+          TAG=$(git -C dev describe --tags --always)
           cd dev/web
-          export BUILD_INFO="$(date -u +%Y-%m-%d\ %H:%M) ${SHA} (dev)"
+          export BUILD_INFO="${TAG} (dev) · $(date -u +%Y-%m-%d)"
           trunk build --release --public-url "/${GITHUB_REPOSITORY#*/}/dev/" --dist "$GITHUB_WORKSPACE/_site/dev"
 
       - name: No Jekyll
