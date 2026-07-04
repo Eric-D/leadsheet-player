@@ -41,7 +41,9 @@ pub struct App {
     vol_master: f32,
     vol_melody: f32,
     vol_chords: f32,
+    vol_strings: f32,
     vol_bass: f32,
+    vol_drums: f32,
     show_chords: bool,
     /// Show the instrument + volume rows (folded by default to save vertical
     /// space on phones/tablets in landscape).
@@ -94,7 +96,9 @@ impl App {
             vol_master: 0.9,
             vol_melody: 1.0,
             vol_chords: 0.55, // piano comp sustains long — keep it supporting, melody on top
+            vol_strings: 0.4,
             vol_bass: 0.9,
+            vol_drums: 0.7,
             show_chords: true,
             show_settings: false,
             cloud: cloud::Config::default(),
@@ -187,7 +191,7 @@ impl App {
     fn apply_volumes(&self) {
         if let Some(a) = &self.audio {
             a.set_master_gain(self.vol_master);
-            a.set_part_gains(self.vol_melody, self.vol_chords, self.vol_bass);
+            a.set_part_gains(self.vol_melody, self.vol_chords, self.vol_strings, self.vol_bass, self.vol_drums);
         }
     }
 
@@ -571,7 +575,13 @@ impl eframe::App for App {
                     ui.separator();
                     instrument_part(ui, "Accords", "chd", &mut self.parts.chords_on, &mut self.parts.chords_instr, &mut changed);
                     ui.separator();
+                    instrument_part(ui, "Cordes", "str", &mut self.parts.strings_on, &mut self.parts.strings_instr, &mut changed);
+                    ui.separator();
                     instrument_part(ui, "Basse", "bas", &mut self.parts.bass_on, &mut self.parts.bass_instr, &mut changed);
+                    ui.separator();
+                    if ui.toggle_value(&mut self.parts.drums_on, "🥁 Batterie").changed() {
+                        changed = true;
+                    }
                 });
                 if changed {
                     self.reschedule_keep_pos();
@@ -581,9 +591,10 @@ impl eframe::App for App {
                 // Volume labels = the actual instrument each bus plays, so the
                 // slider names match what you hear (e.g. the comp bus = Piano).
                 let clamp = |i: usize| PRESETS[i.min(PRESETS.len() - 1)].name;
-                let (mi, ci, bi) = (
+                let (mi, ci, si, bi) = (
                     clamp(self.parts.melody_instr),
                     clamp(self.parts.chords_instr),
+                    clamp(self.parts.strings_instr),
                     clamp(self.parts.bass_instr),
                 );
                 ui.horizontal_wrapped(|ui| {
@@ -592,7 +603,9 @@ impl eframe::App for App {
                     ui.separator();
                     vol_changed |= volume_slider(ui, &format!("Mélodie · {mi}"), &mut self.vol_melody);
                     vol_changed |= volume_slider(ui, &format!("Accords · {ci}"), &mut self.vol_chords);
+                    vol_changed |= volume_slider(ui, &format!("Cordes · {si}"), &mut self.vol_strings);
                     vol_changed |= volume_slider(ui, &format!("Basse · {bi}"), &mut self.vol_bass);
+                    vol_changed |= volume_slider(ui, "🥁 Batterie", &mut self.vol_drums);
                 });
                 if vol_changed {
                     self.apply_volumes();

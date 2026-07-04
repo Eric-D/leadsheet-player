@@ -45,8 +45,11 @@ pub struct Parts {
     pub melody_instr: usize,
     pub chords_on: bool,
     pub chords_instr: usize,
+    pub strings_on: bool,
+    pub strings_instr: usize,
     pub bass_on: bool,
     pub bass_instr: usize,
+    pub drums_on: bool,
 }
 
 impl Default for Parts {
@@ -56,8 +59,11 @@ impl Default for Parts {
             melody_instr: 0,
             chords_on: true,
             chords_instr: 3,
+            strings_on: true,
+            strings_instr: 5, // Cordes
             bass_on: true,
             bass_instr: 8,
+            drums_on: true,
         }
     }
 }
@@ -70,7 +76,11 @@ pub struct AudioEngine {
     _limiter: web_sys::DynamicsCompressorNode,
     mel_bus: GainNode,
     chd_bus: GainNode,
+    str_bus: GainNode,
     bas_bus: GainNode,
+    drum_bus: GainNode,
+    /// One-shot white-noise buffer reused for snare/hi-hat hits.
+    noise: web_sys::AudioBuffer,
     /// Live voices with their end time, so finished ones can be pruned — only a
     /// few seconds of notes exist at once (mobile audio caps the node count).
     voices: Vec<(OscillatorNode, GainNode, f64)>,
@@ -94,6 +104,13 @@ pub struct AudioEngine {
     pending: Vec<PendingNote>,
 }
 
+#[derive(Clone, Copy)]
+enum Drum {
+    Kick,
+    Snare,
+    Hat,
+}
+
 struct PendingNote {
     bus: BusKind,
     pitch: u8,
@@ -101,6 +118,8 @@ struct PendingNote {
     dur: f64,
     peak: f32,
     instr: Instrument,
+    /// A percussion hit instead of a pitched oscillator note.
+    drum: Option<Drum>,
 }
 
 fn midi_to_freq(pitch: u8) -> f32 {
@@ -144,14 +163,33 @@ impl AudioEngine {
         };
         let mel_bus = mk_bus()?;
         let chd_bus = mk_bus()?;
+        let str_bus = mk_bus()?;
         let bas_bus = mk_bus()?;
+        let drum_bus = mk_bus()?;
+        // ~0.2 s of white noise (deterministic LCG) for snare/hi-hat — short so
+        // each drum source frees quickly (mobiles cap the live node count).
+        let sr = ctx.sample_rate();
+        let len = (sr * 0.2) as u32;
+        let noise = ctx.create_buffer(1, len, sr).ok()?;
+        {
+            let mut data = vec![0f32; len as usize];
+            let mut s: u32 = 0x1234_5678;
+            for v in data.iter_mut() {
+                s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                *v = (s >> 8) as f32 / 8_388_608.0 - 1.0; // ~[-1,1]
+            }
+            let _ = noise.copy_to_channel(&mut data, 0);
+        }
         Some(Self {
             ctx,
             master,
             _limiter: limiter,
             mel_bus,
             chd_bus,
+            str_bus,
             bas_bus,
+            drum_bus,
+            noise,
             voices: Vec::new(),
             dying: Vec::new(),
             origin: 0.0,
@@ -173,10 +211,12 @@ impl AudioEngine {
     pub fn set_master_gain(&self, v: f32) {
         self.ramp(&self.master.gain(), v);
     }
-    pub fn set_part_gains(&self, melody: f32, chords: f32, bass: f32) {
+    pub fn set_part_gains(&self, melody: f32, chords: f32, strings: f32, bass: f32, drums: f32) {
         self.ramp(&self.mel_bus.gain(), melody);
         self.ramp(&self.chd_bus.gain(), chords);
+        self.ramp(&self.str_bus.gain(), strings);
         self.ramp(&self.bas_bus.gain(), bass);
+        self.ramp(&self.drum_bus.gain(), drums);
     }
 
     fn osc(&self, bus: &GainNode, freq: f32, start: f64, dur: f64, peak: f32, instr: &Instrument) -> Option<(OscillatorNode, GainNode, f64)> {
@@ -227,11 +267,67 @@ impl AudioEngine {
         }
     }
 
+    /// Build a pending percussion hit (no self needed).
+    fn drum_at(kind: Drum, when: f64, peak: f32) -> PendingNote {
+        PendingNote { bus: BusKind::Drums, pitch: 0, when, dur: 0.0, peak, instr: PRESETS[0], drum: Some(kind) }
+    }
+
+    /// Synthesise a drum hit onto the drum bus: kick = pitched sine drop,
+    /// snare = band-passed noise + body tone, hi-hat = high-passed noise.
+    fn drum_hit(&mut self, kind: Drum, when: f64, peak: f32) {
+        let t = when.max(self.ctx.current_time());
+        if let Drum::Kick = kind {
+            if let (Ok(osc), Ok(g)) = (self.ctx.create_oscillator(), self.ctx.create_gain()) {
+                osc.set_type(OscillatorType::Sine);
+                let f = osc.frequency();
+                let _ = f.set_value_at_time(160.0, t);
+                let _ = f.exponential_ramp_to_value_at_time(48.0, t + 0.09);
+                let gg = g.gain();
+                let _ = gg.set_value_at_time(peak, t);
+                let _ = gg.exponential_ramp_to_value_at_time(0.001, t + 0.18);
+                if osc.connect_with_audio_node(&g).is_ok() && g.connect_with_audio_node(&self.drum_bus).is_ok() {
+                    let _ = osc.start_with_when(t);
+                    let _ = osc.stop_with_when(t + 0.2);
+                    self.voices.push((osc, g, t + 0.2));
+                }
+            }
+            return;
+        }
+        // Snare / hi-hat: filtered noise burst. The short source node is left to
+        // be GC'd after it stops (kept tiny + brief).
+        if let (Ok(src), Ok(filt), Ok(g)) = (
+            self.ctx.create_buffer_source(),
+            self.ctx.create_biquad_filter(),
+            self.ctx.create_gain(),
+        ) {
+            src.set_buffer(Some(&self.noise));
+            let (ftype, freq, decay) = match kind {
+                Drum::Snare => (web_sys::BiquadFilterType::Bandpass, 1800.0, 0.13),
+                _ => (web_sys::BiquadFilterType::Highpass, 8500.0, 0.035),
+            };
+            filt.set_type(ftype);
+            filt.frequency().set_value(freq);
+            let gg = g.gain();
+            let _ = gg.set_value_at_time(peak, t);
+            let _ = gg.exponential_ramp_to_value_at_time(0.001, t + decay);
+            if src.connect_with_audio_node(&filt).is_ok()
+                && filt.connect_with_audio_node(&g).is_ok()
+                && g.connect_with_audio_node(&self.drum_bus).is_ok()
+            {
+                // The 0.4 s noise buffer plays once and stops on its own; the gain
+                // envelope silences it well before then.
+                let _ = src.start_with_when(t);
+            }
+        }
+    }
+
     fn note(&mut self, bus_kind: BusKind, pitch: u8, start: f64, dur: f64, peak: f32, instr: &Instrument) {
         let bus = match bus_kind {
             BusKind::Melody => self.mel_bus.clone(),
             BusKind::Chords => self.chd_bus.clone(),
+            BusKind::Strings => self.str_bus.clone(),
             BusKind::Bass => self.bas_bus.clone(),
+            BusKind::Drums => self.drum_bus.clone(),
         };
         let f = midi_to_freq(pitch);
         if let Some(pair) = self.osc(&bus, f, start, dur, peak * instr.peak, instr) {
@@ -266,7 +362,7 @@ impl AudioEngine {
             for n in &song.melody {
                 if let Some((when, dur)) = self.place(n.tick, n.dur, start_tick) {
                     let peak = 0.30 + (n.vel as f32 / 127.0) * 0.18;
-                    self.pending.push(PendingNote { bus: BusKind::Melody, pitch: n.pitch, when, dur, peak, instr });
+                    self.pending.push(PendingNote { bus: BusKind::Melody, pitch: n.pitch, when, dur, peak, instr, drum: None });
                 }
             }
         }
@@ -277,10 +373,13 @@ impl AudioEngine {
         // chart bar via the song's structure — intro once, chorus ×N, ending
         // once — so a song with an intro/ending repeats only the chorus (not the
         // whole form), exactly like the chart's repeat brackets.
-        if (parts.chords_on || parts.bass_on) && self.form_ticks > 0 {
+        if (parts.chords_on || parts.bass_on || parts.strings_on || parts.drums_on)
+            && self.form_ticks > 0
+        {
             use leadsheet::arrange::Part as AP;
             let chord_i = PRESETS[parts.chords_instr.min(PRESETS.len() - 1)];
             let bass_i = PRESETS[parts.bass_instr.min(PRESETS.len() - 1)];
+            let str_i = PRESETS[parts.strings_instr.min(PRESETS.len() - 1)];
             let events = leadsheet::arrange::arrange(song, &leadsheet::style::Style::default());
             let bar = leadsheet::TICKS_PER_BAR;
 
@@ -311,19 +410,59 @@ impl AudioEngine {
 
             for lb in 0..total_bars {
                 let cbar = chart_bar0(lb, cb, ce, choruses, form_bars);
+                let base = lb * bar;
+
+                // Drums: a plain pop beat — kick on 1 & 3, snare on 2 & 4,
+                // hi-hat on the eighths.
+                if parts.drums_on {
+                    let q = bar / 4;
+                    for &b in &[0u32, 2] {
+                        if let Some((w, _)) = self.place(base + b * q, 1, start_tick) {
+                            self.pending.push(Self::drum_at(Drum::Kick, w, 0.55));
+                        }
+                    }
+                    for &b in &[1u32, 3] {
+                        if let Some((w, _)) = self.place(base + b * q, 1, start_tick) {
+                            self.pending.push(Self::drum_at(Drum::Snare, w, 0.34));
+                        }
+                    }
+                    for e in 0..8u32 {
+                        if let Some((w, _)) = self.place(base + e * (bar / 8), 1, start_tick) {
+                            self.pending.push(Self::drum_at(Drum::Hat, w, 0.10));
+                        }
+                    }
+                }
+
                 let Some(idxs) = by_bar.get(cbar as usize) else { continue };
+
+                // Strings pad: the bar's chord tones, sustained through the bar.
+                if parts.strings_on {
+                    let mut pcs: Vec<u8> = Vec::new();
+                    for &i in idxs {
+                        let e = &events[i];
+                        if matches!(e.part, AP::Comp) && !pcs.contains(&e.pitch) {
+                            pcs.push(e.pitch);
+                        }
+                    }
+                    for &p in &pcs {
+                        if let Some((when, dur)) = self.place(base, bar - 10, start_tick) {
+                            self.pending.push(PendingNote { bus: BusKind::Strings, pitch: p, when, dur, peak: 0.045, instr: str_i, drum: None });
+                        }
+                    }
+                }
+
                 for &i in idxs {
                     let e = &events[i];
-                    let abs = lb * bar + e.tick % bar; // event at its linear bar
+                    let abs = base + e.tick % bar; // event at its linear bar
                     match e.part {
                         AP::Comp if parts.chords_on => {
                             if let Some((when, dur)) = self.place(abs, e.dur, start_tick) {
-                                self.pending.push(PendingNote { bus: BusKind::Chords, pitch: e.pitch, when, dur: dur.min(1.4), peak: 0.10, instr: chord_i });
+                                self.pending.push(PendingNote { bus: BusKind::Chords, pitch: e.pitch, when, dur: dur.min(1.4), peak: 0.10, instr: chord_i, drum: None });
                             }
                         }
                         AP::Bass if parts.bass_on => {
                             if let Some((when, dur)) = self.place(abs, e.dur, start_tick) {
-                                self.pending.push(PendingNote { bus: BusKind::Bass, pitch: e.pitch, when, dur: dur.min(1.2), peak: 0.20, instr: bass_i });
+                                self.pending.push(PendingNote { bus: BusKind::Bass, pitch: e.pitch, when, dur: dur.min(1.2), peak: 0.20, instr: bass_i, drum: None });
                             }
                         }
                         _ => {}
@@ -356,7 +495,10 @@ impl AudioEngine {
         let horizon = now + LOOKAHEAD;
         while self.pending.last().map_or(false, |p| p.when <= horizon) {
             let p = self.pending.pop().unwrap();
-            self.note(p.bus, p.pitch, p.when, p.dur, p.peak, &p.instr);
+            match p.drum {
+                Some(kind) => self.drum_hit(kind, p.when, p.peak),
+                None => self.note(p.bus, p.pitch, p.when, p.dur, p.peak, &p.instr),
+            }
         }
     }
 
@@ -470,7 +612,9 @@ impl AudioEngine {
 enum BusKind {
     Melody,
     Chords,
+    Strings,
     Bass,
+    Drums,
 }
 
 /// Map a 0-based linear performance bar to its 0-based chart bar: intro once,

@@ -24,4 +24,5 @@ qrcode = { version = "0.14", default-features = false }
 web-sys = { version = "0.3", features = [
     "Window", "Document", "Location", "Crypto", "EventTarget", "AudioContext", "AudioContextState", "BaseAudioContext",
     "AudioDestinationNode", "AudioNode", "AudioParam", "GainNode", "DynamicsCompressorNode", "OscillatorNode", "OscillatorType",
+    "AudioBuffer", "AudioBufferSourceNode", "BiquadFilterNode", "BiquadFilterType",
 ] }
