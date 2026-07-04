@@ -65,6 +65,9 @@ pub fn chord_chart(ui: &mut Ui, song: &Song, current_bar: u16, follow: bool) -> 
     const PART_A: Color32 = Color32::from_rgb(40, 80, 205); // substyle A (blue)
     const PART_B: Color32 = Color32::from_rgb(30, 140, 60); // substyle B (green)
 
+    // Only tessellate rows inside the viewport — a long chart is many rows, and
+    // painting the off-screen ones every frame is what was costing FPS.
+    let clip = painter.clip_rect();
     for bar in 1..=bars {
         let col = (bar - 1) % cols;
         let row = (bar - 1) / cols;
@@ -72,13 +75,18 @@ pub fn chord_chart(ui: &mut Ui, song: &Song, current_bar: u16, follow: bool) -> 
             origin + Vec2::new(col as f32 * cell_w, row as f32 * cell_h),
             Vec2::new(cell_w, cell_h),
         );
+        if bar == current_bar {
+            active_cell = Some(cell); // tracked even off-screen (for auto-follow)
+        }
+        if cell.max.y < clip.min.y || cell.min.y > clip.max.y {
+            continue;
+        }
         if bar > last_used {
             // Off-chart / unused bar — dimmed like BiaB.
             painter.rect_filled(cell, 0.0, Color32::from_gray(178));
         }
         if bar == current_bar {
             painter.rect_filled(cell, 0.0, HILITE);
-            active_cell = Some(cell);
         }
         painter.rect_stroke(cell, 0.0, Stroke::new(1.0, Color32::from_gray(170)));
 
@@ -164,6 +172,9 @@ pub fn chord_chart(ui: &mut Ui, song: &Song, current_bar: u16, follow: bool) -> 
             origin + Vec2::new(col as f32 * cell_w, row as f32 * cell_h),
             Vec2::new(cell_w, cell_h),
         );
+        if cell.max.y < clip.min.y || cell.min.y > clip.max.y {
+            continue; // off-screen row — skip
+        }
         let multi = per_bar[c.bar as usize] > 1;
         let font = if multi { 18.0 } else { 30.0 };
         let fx = (c.beat as f32 / 4.0) * (cell_w - 16.0);

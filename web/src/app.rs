@@ -365,6 +365,20 @@ fn chart_bar(abs_bar0: u16, s: &Song) -> u16 {
     (ce + 1 + (after - total_chorus)).min(s.form_bars.max(ce))
 }
 
+/// Total playback length in ticks — the linear performance (intro + chorus ×N +
+/// ending), or the expanded melody if it runs longer. Mirrors the audio engine's
+/// `end_tick`, so the progress bar reaches 100 % exactly when playback ends.
+fn performance_ticks(s: &Song) -> u32 {
+    let bar = TICKS_PER_BAR as u32;
+    let cb = s.chorus_begin.max(1) as u32;
+    let ce = s.chorus_end.max(s.chorus_begin).max(1) as u32;
+    let form_bars = (s.form_bars as u32).max(ce);
+    let clen = (ce + 1 - cb).max(1);
+    let structural = (cb - 1) + clen * s.choruses.max(1) as u32 + (form_bars - ce);
+    let melody_end = s.melody.iter().map(|n| n.tick + n.dur).max().unwrap_or(0);
+    (structural * bar).max(melody_end).max(s.bars as u32 * bar).max(bar)
+}
+
 /// Index of the chord active at the given playback position (mapped to form).
 fn active_chord(s: &Song, current_bar: u16, current_tick: u32) -> Option<usize> {
     if s.chords.is_empty() {
@@ -1135,7 +1149,7 @@ impl eframe::App for App {
 
             // Thin playback progress bar over the whole song. Click to seek.
             {
-                let total = (song.bars.max(1) as u32) * TICKS_PER_BAR;
+                let total = performance_ticks(song);
                 let frac = (current_tick as f32 / total as f32).clamp(0.0, 1.0);
                 let (rect, presp) =
                     ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.0), egui::Sense::click());

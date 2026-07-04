@@ -136,7 +136,7 @@ fn midi_to_freq(pitch: u8) -> f32 {
 
 /// Seconds of notes kept scheduled ahead of the playhead. Small enough to bound
 /// the live audio-node count (mobile-safe), large enough to absorb frame drops.
-const LOOKAHEAD: f64 = 6.0;
+const LOOKAHEAD: f64 = 3.5;
 
 impl AudioEngine {
     pub fn new() -> Option<Self> {
