@@ -578,13 +578,21 @@ impl eframe::App for App {
                 }
 
                 let mut vol_changed = false;
+                // Volume labels = the actual instrument each bus plays, so the
+                // slider names match what you hear (e.g. the comp bus = Piano).
+                let clamp = |i: usize| PRESETS[i.min(PRESETS.len() - 1)].name;
+                let (mi, ci, bi) = (
+                    clamp(self.parts.melody_instr),
+                    clamp(self.parts.chords_instr),
+                    clamp(self.parts.bass_instr),
+                );
                 ui.horizontal_wrapped(|ui| {
                     ui.label("🔊 Volume :");
                     vol_changed |= volume_slider(ui, "Global", &mut self.vol_master);
                     ui.separator();
-                    vol_changed |= volume_slider(ui, "Mélodie", &mut self.vol_melody);
-                    vol_changed |= volume_slider(ui, "Accords", &mut self.vol_chords);
-                    vol_changed |= volume_slider(ui, "Basse", &mut self.vol_bass);
+                    vol_changed |= volume_slider(ui, &format!("Mélodie · {mi}"), &mut self.vol_melody);
+                    vol_changed |= volume_slider(ui, &format!("Accords · {ci}"), &mut self.vol_chords);
+                    vol_changed |= volume_slider(ui, &format!("Basse · {bi}"), &mut self.vol_bass);
                 });
                 if vol_changed {
                     self.apply_volumes();
