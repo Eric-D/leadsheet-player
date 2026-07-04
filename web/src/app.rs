@@ -58,6 +58,9 @@ pub struct App {
     /// monitor was started.
     frames_ms: Vec<f32>,
     audio_cap_started: bool,
+    /// Cached diagnostics text (egui time, text) — rebuilt only a few times a
+    /// second so the panel itself doesn't burn FPS.
+    diag_cache: (f64, String),
     /// Cloud "space" config (Supabase URL + anon key + space key), carried by
     /// the QR/URL and persisted locally.
     cloud: cloud::Config,
@@ -113,6 +116,7 @@ impl App {
             show_settings: false,
             frames_ms: Vec::new(),
             audio_cap_started: false,
+            diag_cache: (0.0, String::new()),
             cloud: cloud::Config::default(),
             cloud_status: String::new(),
             cloud_inbox: Rc::new(RefCell::new(None)),
@@ -249,6 +253,19 @@ impl App {
             }
         }
         s
+    }
+
+    /// Restore instruments, active parts and volumes to their defaults.
+    fn reset_sound(&mut self) {
+        self.parts = Parts::default();
+        self.vol_master = 0.9;
+        self.vol_melody = 1.0;
+        self.vol_chords = 0.55;
+        self.vol_strings = 0.4;
+        self.vol_bass = 0.9;
+        self.vol_drums = 0.7;
+        self.apply_volumes();
+        self.reschedule_keep_pos();
     }
 
     fn apply_volumes(&self) {
@@ -678,6 +695,7 @@ impl eframe::App for App {
                 }
 
                 let mut vol_changed = false;
+                let mut reset = false;
                 // Volume labels = the actual instrument each bus plays, so the
                 // slider names match what you hear (e.g. the comp bus = Piano).
                 let clamp = |i: usize| PRESETS[i.min(PRESETS.len() - 1)].name;
@@ -696,21 +714,36 @@ impl eframe::App for App {
                     vol_changed |= volume_slider(ui, &format!("Cordes · {si}"), &mut self.vol_strings);
                     vol_changed |= volume_slider(ui, &format!("Basse · {bi}"), &mut self.vol_bass);
                     vol_changed |= volume_slider(ui, "🥁 Batterie", &mut self.vol_drums);
+                    ui.separator();
+                    if ui
+                        .button("↺ Défaut")
+                        .on_hover_text("Réinitialiser instruments, pistes et volumes")
+                        .clicked()
+                    {
+                        reset = true;
+                    }
                 });
-                if vol_changed {
+                if reset {
+                    self.reset_sound();
+                } else if vol_changed {
                     self.apply_volumes();
                 }
 
                 // Diagnostics: render load, frame timing, exportable report.
+                // Throttled to ~4 rebuilds/s so the panel doesn't itself cost FPS.
                 let dr = egui::CollapsingHeader::new("📊 Diagnostics (perf audio)").show(ui, |ui| {
-                    let report = self.diag_report();
-                    ui.label(RichText::new(&report).monospace().small());
+                    let now = ui.input(|i| i.time);
+                    if now - self.diag_cache.0 > 0.25 {
+                        self.diag_cache = (now, self.diag_report());
+                    }
+                    ui.label(RichText::new(&self.diag_cache.1).monospace().small());
                     if ui.button("📋 Copier le rapport").clicked() {
-                        ui.ctx().copy_text(report);
+                        ui.ctx().copy_text(self.diag_cache.1.clone());
                     }
                 });
                 if dr.body_response.is_some() {
-                    ctx.request_repaint(); // keep the numbers live while it's open
+                    // Refresh the numbers a few times a second (not every frame).
+                    ctx.request_repaint_after(std::time::Duration::from_millis(250));
                 }
             }
             ui.add_space(4.0);
