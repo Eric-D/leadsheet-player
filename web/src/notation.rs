@@ -265,6 +265,12 @@ pub fn staff(ui: &mut Ui, song: &Song, current_tick: u32, follow: bool) {
     let o = resp.rect.min;
     painter.rect_filled(resp.rect, 0.0, PAPER);
 
+    // Only tessellate what's inside the viewport: the staff scrolls sideways and
+    // a song is hundreds of notes — drawing the off-screen ones every frame is
+    // what saturated the render loop.
+    let clip = painter.clip_rect();
+    let x_visible = |x: f32| x >= clip.min.x - 12.0 && x <= clip.max.x + 12.0;
+
     let baseline = o.y + mid_y + 2.0 * line_gap; // y of bottom line (E4)
     let x_of = |tick: u32| o.x + left_pad + tick as f32 * px_per_tick;
     let y_of = |pitch: u8| baseline - (staff_step(pitch) - bottom_step) as f32 * half;
@@ -288,6 +294,9 @@ pub fn staff(ui: &mut Ui, song: &Song, current_tick: u32, follow: bool) {
     let bars = (total_ticks + TICKS_PER_BAR - 1) / TICKS_PER_BAR;
     for b in 0..=bars {
         let x = x_of(b * TICKS_PER_BAR);
+        if !x_visible(x) {
+            continue;
+        }
         painter.vline(
             x,
             baseline - 4.0 * line_gap..=baseline,
@@ -298,6 +307,9 @@ pub fn staff(ui: &mut Ui, song: &Song, current_tick: u32, follow: bool) {
     // Notes.
     for n in &song.melody {
         let x = x_of(n.tick);
+        if !x_visible(x) {
+            continue;
+        }
         let y = y_of(n.pitch);
         let playing = current_tick >= n.tick && current_tick < n.tick + n.dur;
         let col = if playing { ACCENT } else { INK };
@@ -412,6 +424,11 @@ pub fn tablature(ui: &mut Ui, song: &Song, current_tick: u32, follow: bool) {
     let o = resp.rect.min;
     painter.rect_filled(resp.rect, 0.0, PAPER);
 
+    // Cull off-screen columns (see staff()): the tab scrolls sideways over
+    // hundreds of notes; only the visible ones are worth tessellating.
+    let clip = painter.clip_rect();
+    let x_visible = |x: f32| x >= clip.min.x - 12.0 && x <= clip.max.x + 12.0;
+
     let x_of = |tick: u32| o.x + left_pad + tick as f32 * px_per_tick;
     let y_of = |string: usize| o.y + top + string as f32 * line_gap;
 
@@ -432,6 +449,9 @@ pub fn tablature(ui: &mut Ui, song: &Song, current_tick: u32, follow: bool) {
     let bars = (total_ticks + TICKS_PER_BAR - 1) / TICKS_PER_BAR;
     for b in 0..=bars {
         let x = x_of(b * TICKS_PER_BAR);
+        if !x_visible(x) {
+            continue;
+        }
         painter.vline(x, y_of(0)..=y_of(5), Stroke::new(1.0, Color32::from_gray(150)));
     }
 
@@ -439,6 +459,9 @@ pub fn tablature(ui: &mut Ui, song: &Song, current_tick: u32, follow: bool) {
     for n in &song.melody {
         if let Some((string, fret)) = pitch_to_tab(n.pitch) {
             let x = x_of(n.tick);
+            if !x_visible(x) {
+                continue;
+            }
             let y = y_of(5 - string); // draw high string at top
             let playing = current_tick >= n.tick && current_tick < n.tick + n.dur;
             let col = if playing { ACCENT } else { INK };
