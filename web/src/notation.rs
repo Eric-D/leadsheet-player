@@ -28,6 +28,9 @@ fn form_bars(song: &Song) -> u16 {
 /// highlighted during playback. Clicking returns the tick to seek playback to.
 pub fn chord_chart(ui: &mut Ui, song: &Song, current_bar: u16, follow: bool) -> Option<u32> {
     let bars = form_bars(song);
+    // Last bar that actually belongs to the chart; padding bars beyond it are
+    // dimmed, like BiaB greys out the "off-chart" measures.
+    let last_used = song.chords.iter().map(|c| c.bar).max().unwrap_or(bars);
     let mut active_cell: Option<Rect> = None;
     let cols = 4u16;
     let rows = (bars + cols - 1) / cols;
@@ -69,6 +72,10 @@ pub fn chord_chart(ui: &mut Ui, song: &Song, current_bar: u16, follow: bool) -> 
             origin + Vec2::new(col as f32 * cell_w, row as f32 * cell_h),
             Vec2::new(cell_w, cell_h),
         );
+        if bar > last_used {
+            // Off-chart / unused bar — dimmed like BiaB.
+            painter.rect_filled(cell, 0.0, Color32::from_gray(178));
+        }
         if bar == current_bar {
             painter.rect_filled(cell, 0.0, HILITE);
             active_cell = Some(cell);

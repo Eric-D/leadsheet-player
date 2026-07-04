@@ -318,7 +318,7 @@ impl AudioEngine {
                     match e.part {
                         AP::Comp if parts.chords_on => {
                             if let Some((when, dur)) = self.place(abs, e.dur, start_tick) {
-                                self.pending.push(PendingNote { bus: BusKind::Chords, pitch: e.pitch, when, dur: dur.min(2.0), peak: 0.10, instr: chord_i });
+                                self.pending.push(PendingNote { bus: BusKind::Chords, pitch: e.pitch, when, dur: dur.min(1.4), peak: 0.10, instr: chord_i });
                             }
                         }
                         AP::Bass if parts.bass_on => {

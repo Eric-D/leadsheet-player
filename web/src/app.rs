@@ -93,7 +93,7 @@ impl App {
             parts: Parts::default(),
             vol_master: 0.9,
             vol_melody: 1.0,
-            vol_chords: 0.8,
+            vol_chords: 0.55, // piano comp sustains long — keep it supporting, melody on top
             vol_bass: 0.9,
             show_chords: true,
             show_settings: false,
