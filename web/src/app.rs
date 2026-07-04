@@ -19,6 +19,12 @@ extern "C" {
     /// Take the picked file ({name, bytes}) if any, else null.
     #[wasm_bindgen(js_name = __takePicked)]
     fn js_take_picked() -> JsValue;
+    /// Start the AudioRenderCapacity monitor on the shared context.
+    #[wasm_bindgen(js_name = __startAudioCap)]
+    fn js_start_audio_cap();
+    /// Latest render load as JSON ({supported, avg, peak, underrun}).
+    #[wasm_bindgen(js_name = __audioCapJson)]
+    fn js_audio_cap_json() -> String;
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -48,6 +54,10 @@ pub struct App {
     /// Show the instrument + volume rows (folded by default to save vertical
     /// space on phones/tablets in landscape).
     show_settings: bool,
+    /// Diagnostics: rolling main-thread frame times + whether the audio render
+    /// monitor was started.
+    frames_ms: Vec<f32>,
+    audio_cap_started: bool,
     /// Cloud "space" config (Supabase URL + anon key + space key), carried by
     /// the QR/URL and persisted locally.
     cloud: cloud::Config,
@@ -101,6 +111,8 @@ impl App {
             vol_drums: 0.7,
             show_chords: true,
             show_settings: false,
+            frames_ms: Vec::new(),
+            audio_cap_started: false,
             cloud: cloud::Config::default(),
             cloud_status: String::new(),
             cloud_inbox: Rc::new(RefCell::new(None)),
@@ -186,6 +198,57 @@ impl App {
                 self.error = Some("Web Audio indisponible dans ce navigateur.".into());
             }
         }
+    }
+
+    /// A human-readable diagnostics report: main-thread frame timing, live audio
+    /// nodes, and Chrome's audio render load (CPU headroom + underrun/glitches).
+    fn diag_report(&self) -> String {
+        let n = self.frames_ms.len();
+        let (avg, max, p95, slow) = if n > 0 {
+            let mut v = self.frames_ms.clone();
+            let sum: f32 = v.iter().sum();
+            let max = v.iter().cloned().fold(0.0_f32, f32::max);
+            let slow = v.iter().filter(|&&x| x > 20.0).count() * 100 / n;
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            (sum / n as f32, max, v[(n * 95 / 100).min(n - 1)], slow)
+        } else {
+            (0.0, 0.0, 0.0, 0)
+        };
+        let fps = if avg > 0.0 { 1000.0 / avg } else { 0.0 };
+        let mut s = format!(
+            "— Rendu (thread principal) —\nFPS ~{fps:.0} · frame moy {avg:.1} ms · p95 {p95:.1} ms · max {max:.1} ms · frames >20 ms : {slow}%\n"
+        );
+        if let Some(a) = &self.audio {
+            let st = a.stats();
+            s.push_str(&format!(
+                "\n— Audio —\nvoix actives {} · notes en file {} · latence base {:.1} ms · {} Hz\n",
+                st.voices, st.pending, st.base_latency * 1000.0, st.sample_rate as u32
+            ));
+        }
+        if let Ok(v) = js_sys::JSON::parse(&js_audio_cap_json()) {
+            let supported = js_sys::Reflect::get(&v, &"supported".into())
+                .ok()
+                .and_then(|x| x.as_bool())
+                .unwrap_or(false);
+            let g = |k: &str| {
+                js_sys::Reflect::get(&v, &JsValue::from_str(k))
+                    .ok()
+                    .and_then(|x| x.as_f64())
+                    .unwrap_or(0.0)
+            };
+            if supported {
+                s.push_str(&format!(
+                    "\n— Charge du rendu AUDIO (Chrome) —\nmoyenne {:.0}% · pic {:.0}% · CPU audio dispo ~{:.0}% · UNDERRUN {:.2}% (0 = aucun glitch)\n",
+                    g("avg") * 100.0,
+                    g("peak") * 100.0,
+                    (1.0 - g("peak")) * 100.0,
+                    g("underrun") * 100.0
+                ));
+            } else {
+                s.push_str("\n— Charge du rendu AUDIO —\nnon exposée par ce navigateur (Chrome/Edge requis).\n");
+            }
+        }
+        s
     }
 
     fn apply_volumes(&self) {
@@ -365,6 +428,19 @@ impl eframe::App for App {
         // Create the audio context up front so the page's touch handler can
         // resume() it (mobile browsers only unlock audio inside a real gesture).
         self.ensure_audio();
+
+        // Diagnostics: rolling frame-time window + start the render-load monitor.
+        let dt_ms = ctx.input(|i| i.unstable_dt) * 1000.0;
+        if dt_ms.is_finite() && dt_ms > 0.0 {
+            self.frames_ms.push(dt_ms);
+            if self.frames_ms.len() > 240 {
+                self.frames_ms.remove(0);
+            }
+        }
+        if self.audio.is_some() && !self.audio_cap_started {
+            js_start_audio_cap();
+            self.audio_cap_started = true;
+        }
 
         // Discreet build stamp (bottom-right) so you can tell which version a
         // device actually loaded — set by CI, "dev" for local builds.
@@ -609,6 +685,18 @@ impl eframe::App for App {
                 });
                 if vol_changed {
                     self.apply_volumes();
+                }
+
+                // Diagnostics: render load, frame timing, exportable report.
+                let dr = egui::CollapsingHeader::new("📊 Diagnostics (perf audio)").show(ui, |ui| {
+                    let report = self.diag_report();
+                    ui.label(RichText::new(&report).monospace().small());
+                    if ui.button("📋 Copier le rapport").clicked() {
+                        ui.ctx().copy_text(report);
+                    }
+                });
+                if dr.body_response.is_some() {
+                    ctx.request_repaint(); // keep the numbers live while it's open
                 }
             }
             ui.add_space(4.0);

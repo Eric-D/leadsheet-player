@@ -159,6 +159,23 @@
         window.__pickedFile = null;
         return p;
       };
+      // Audio render-load monitor (Chrome AudioRenderCapacity): averageLoad /
+      // peakLoad (0..1 of the render budget) + underrunRatio (glitches).
+      window.__audioCap = { supported: false };
+      window.__startAudioCap = function () {
+        var c = window.__audioCtx;
+        if (!c || window.__capStarted) return;
+        try {
+          var rc = c.renderCapacity;
+          if (!rc) { return; }
+          window.__capStarted = true;
+          rc.onupdate = function (e) {
+            window.__audioCap = { supported: true, avg: e.averageLoad, peak: e.peakLoad, underrun: e.underrunRatio };
+          };
+          rc.start({ updateInterval: 1 });
+        } catch (e) {}
+      };
+      window.__audioCapJson = function () { return JSON.stringify(window.__audioCap || {}); };
       function doDownload(blob, name) {
         var url = URL.createObjectURL(blob);
         var a = document.createElement("a");

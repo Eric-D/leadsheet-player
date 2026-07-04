@@ -68,6 +68,14 @@ impl Default for Parts {
     }
 }
 
+/// A snapshot of the audio engine's load, for the diagnostics panel.
+pub struct AudioStats {
+    pub voices: usize,
+    pub pending: usize,
+    pub base_latency: f64,
+    pub sample_rate: f32,
+}
+
 pub struct AudioEngine {
     ctx: AudioContext,
     master: GainNode,
@@ -210,6 +218,19 @@ impl AudioEngine {
     }
     pub fn set_master_gain(&self, v: f32) {
         self.ramp(&self.master.gain(), v);
+    }
+    /// Load snapshot for diagnostics (live nodes + context latency).
+    pub fn stats(&self) -> AudioStats {
+        let base_latency = js_sys::Reflect::get(self.ctx.as_ref(), &"baseLatency".into())
+            .ok()
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        AudioStats {
+            voices: self.voices.len(),
+            pending: self.pending.len(),
+            base_latency,
+            sample_rate: self.ctx.sample_rate(),
+        }
     }
     pub fn set_part_gains(&self, melody: f32, chords: f32, strings: f32, bass: f32, drums: f32) {
         self.ramp(&self.mel_bus.gain(), melody);
