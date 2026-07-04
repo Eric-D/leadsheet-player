@@ -474,9 +474,21 @@ impl eframe::App for App {
         }
 
         // Discreet build stamp (bottom-right) so you can tell which version a
-        // device actually loaded — set by CI, "dev" for local builds.
+        // device actually loaded — set by CI, "dev" for local builds. The live
+        // FPS rides along in the same stamp: it costs nothing extra (this text
+        // is drawn every frame anyway) and it updates while the app repaints —
+        // i.e. during playback — so you can read the real FPS without opening
+        // the Diag panel (which itself perturbs the measurement).
         {
             let build = option_env!("BUILD_INFO").unwrap_or("dev");
+            let n = self.frames_ms.len();
+            let stamp = if n > 0 {
+                let avg = self.frames_ms.iter().sum::<f32>() / n as f32;
+                let fps = if avg > 0.0 { 1000.0 / avg } else { 0.0 };
+                format!("{build} · {fps:.0} fps")
+            } else {
+                build.to_string()
+            };
             let r = ctx.screen_rect();
             ctx.layer_painter(egui::LayerId::new(
                 egui::Order::Foreground,
@@ -485,7 +497,7 @@ impl eframe::App for App {
             .text(
                 r.right_bottom() - egui::vec2(5.0, 3.0),
                 egui::Align2::RIGHT_BOTTOM,
-                build,
+                &stamp,
                 egui::FontId::monospace(10.0),
                 Color32::from_gray(95),
             );
