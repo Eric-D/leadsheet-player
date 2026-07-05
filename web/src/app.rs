@@ -686,9 +686,32 @@ impl eframe::App for App {
                 }
             });
 
+            // Instrument répartition (which instrument each part plays, on/off) —
+            // folded by default (⚙); stays in its original spot, above the mixer.
+            if self.show_settings {
+                let mut changed = false;
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("🎹 Instruments :");
+                    instrument_part(ui, "Mélodie", "mel", &mut self.parts.melody_on, &mut self.parts.melody_instr, &mut changed);
+                    ui.separator();
+                    instrument_part(ui, "Accords", "chd", &mut self.parts.chords_on, &mut self.parts.chords_instr, &mut changed);
+                    ui.separator();
+                    instrument_part(ui, "Cordes", "str", &mut self.parts.strings_on, &mut self.parts.strings_instr, &mut changed);
+                    ui.separator();
+                    instrument_part(ui, "Basse", "bas", &mut self.parts.bass_on, &mut self.parts.bass_instr, &mut changed);
+                    ui.separator();
+                    if ui.toggle_value(&mut self.parts.drums_on, "🥁 Batterie").changed() {
+                        changed = true;
+                    }
+                });
+                if changed {
+                    self.reschedule_keep_pos();
+                }
+            }
+
             // Volume mixer — always visible: it's the one control you reach for
-            // constantly, so it stays out of the ⚙ fold. The per-part instrument
-            // assignment (below) is the "advanced" bit and stays folded.
+            // constantly, so it stays out of the ⚙ fold (in the same spot as
+            // before, between the instruments and the diagnostics).
             {
                 let mut vol_changed = false;
                 let mut reset = false;
@@ -726,28 +749,8 @@ impl eframe::App for App {
                 }
             }
 
-            // Instrument répartition (which instrument each part plays, on/off) +
-            // diagnostics — folded by default (⚙) to keep the chart area large.
+            // Diagnostics — folded by default (⚙); stays below the mixer.
             if self.show_settings {
-                let mut changed = false;
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("🎹 Instruments :");
-                    instrument_part(ui, "Mélodie", "mel", &mut self.parts.melody_on, &mut self.parts.melody_instr, &mut changed);
-                    ui.separator();
-                    instrument_part(ui, "Accords", "chd", &mut self.parts.chords_on, &mut self.parts.chords_instr, &mut changed);
-                    ui.separator();
-                    instrument_part(ui, "Cordes", "str", &mut self.parts.strings_on, &mut self.parts.strings_instr, &mut changed);
-                    ui.separator();
-                    instrument_part(ui, "Basse", "bas", &mut self.parts.bass_on, &mut self.parts.bass_instr, &mut changed);
-                    ui.separator();
-                    if ui.toggle_value(&mut self.parts.drums_on, "🥁 Batterie").changed() {
-                        changed = true;
-                    }
-                });
-                if changed {
-                    self.reschedule_keep_pos();
-                }
-
                 // Diagnostics: render load, frame timing, exportable report.
                 // Throttled to ~4 rebuilds/s so the panel doesn't itself cost FPS.
                 let dr = egui::CollapsingHeader::new("📊 Diagnostics (perf audio)").show(ui, |ui| {
