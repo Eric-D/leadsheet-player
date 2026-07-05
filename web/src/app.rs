@@ -707,12 +707,10 @@ impl eframe::App for App {
                 if changed {
                     self.reschedule_keep_pos();
                 }
-            }
 
-            // Volume mixer — always visible: it's the one control you reach for
-            // constantly, so it stays out of the ⚙ fold (in the same spot as
-            // before, between the instruments and the diagnostics).
-            {
+                // Per-track volume sliders + reset — the detailed mix, folded
+                // under ⚙ next to the instrument assignment. Only the Global
+                // knob (below) stays out, always visible.
                 let mut vol_changed = false;
                 let mut reset = false;
                 // Volume labels = the actual instrument each bus plays, so the
@@ -725,9 +723,7 @@ impl eframe::App for App {
                     clamp(self.parts.bass_instr),
                 );
                 ui.horizontal_wrapped(|ui| {
-                    ui.label("🔊 Volume :");
-                    vol_changed |= volume_slider(ui, "Global", &mut self.vol_master);
-                    ui.separator();
+                    ui.label("🎚 Pistes :");
                     vol_changed |= volume_slider(ui, &format!("Mélodie · {mi}"), &mut self.vol_melody);
                     vol_changed |= volume_slider(ui, &format!("Accords · {ci}"), &mut self.vol_chords);
                     vol_changed |= volume_slider(ui, &format!("Cordes · {si}"), &mut self.vol_strings);
@@ -745,6 +741,19 @@ impl eframe::App for App {
                 if reset {
                     self.reset_sound();
                 } else if vol_changed {
+                    self.apply_volumes();
+                }
+            }
+
+            // Master volume — the one knob you reach for constantly, always
+            // visible (out of the ⚙ fold). The per-track sliders live under ⚙.
+            {
+                let mut vol_changed = false;
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("🔊 Volume :");
+                    vol_changed |= volume_slider(ui, "Global", &mut self.vol_master);
+                });
+                if vol_changed {
                     self.apply_volumes();
                 }
             }
