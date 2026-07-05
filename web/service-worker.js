@@ -6,7 +6,7 @@
 //    background refresh.
 // Bumping VERSION purges every older cache on activate, so a stale index that
 // references a now-deleted asset can never strand the app on a white screen.
-const VERSION = "v2";
+const VERSION = "v3";
 const CACHE = `biab-${VERSION}`;
 
 self.addEventListener("install", () => self.skipWaiting());
@@ -29,8 +29,11 @@ self.addEventListener("fetch", (e) => {
     req.mode === "navigate" || (req.headers.get("accept") || "").includes("text/html");
 
   if (isHTML) {
+    // `no-store` so the navigation never comes from the browser HTTP cache
+    // (GitHub Pages serves HTML with a max-age) — always the freshest index,
+    // which points at the current hashed .js/.wasm. Cache is the offline fallback.
     e.respondWith(
-      fetch(req)
+      fetch(req, { cache: "no-store" })
         .then((res) => {
           const copy = res.clone();
           caches.open(CACHE).then((c) => c.put(req, copy));

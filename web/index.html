@@ -59,11 +59,14 @@
         window.addEventListener("load", function () {
           navigator.serviceWorker.register("./service-worker.js").then(function (reg) {
             // A controller change after one already existed = an update landed.
+            // Reload once (guarded against loops) so the new version is applied
+            // with no user action — the freshest index pulls the new .js/.wasm.
             var hadController = !!navigator.serviceWorker.controller;
+            var refreshing = false;
             navigator.serviceWorker.addEventListener("controllerchange", function () {
-              if (hadController) {
-                var b = document.getElementById("update-banner");
-                if (b) b.style.display = "block";
+              if (hadController && !refreshing) {
+                refreshing = true;
+                location.reload();
               }
             });
             // Poll for a new deploy while the app is open / when it regains focus.
