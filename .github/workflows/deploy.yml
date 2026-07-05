@@ -57,6 +57,8 @@ jobs:
         run: |
           TAG=$(git -C stable describe --tags --always)
           cd stable/web
+          # Stamp the SW so every build ships byte-different -> open PWAs auto-update.
+          sed -i "s/__BUILD__/${TAG}/g" service-worker.js
           export BUILD_INFO="${TAG} (release) · $(date -u +%Y-%m-%d)"
           trunk build --release --public-url "/${GITHUB_REPOSITORY#*/}/" --dist "$GITHUB_WORKSPACE/_site"
 
@@ -64,6 +66,7 @@ jobs:
         run: |
           TAG=$(git -C dev describe --tags --always)
           cd dev/web
+          sed -i "s/__BUILD__/${TAG}/g" service-worker.js
           export BUILD_INFO="${TAG} (dev) · $(date -u +%Y-%m-%d)"
           trunk build --release --public-url "/${GITHUB_REPOSITORY#*/}/dev/" --dist "$GITHUB_WORKSPACE/_site/dev"
 

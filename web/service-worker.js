@@ -4,12 +4,18 @@
 //    cache when offline.
 //  - Other same-origin GETs (hashed, immutable assets): cache-first with a
 //    background refresh.
-// Bumping VERSION purges every older cache on activate, so a stale index that
-// references a now-deleted asset can never strand the app on a white screen.
-const VERSION = "v3";
-const CACHE = `biab-${VERSION}`;
-// (redeploy under a fresh commit sha: GitHub Pages keyed the previous deploy on
-// the shared main/release sha and would not re-publish the corrected artifact.)
+//
+// BUILD is replaced at deploy time (deploy.yml seds "__BUILD__" -> git-describe)
+// so EVERY deploy ships a byte-different SW. That is what makes an open PWA
+// update on its own: a changed SW installs, skipWaiting()s, claims the page,
+// and index.html's controllerchange handler reloads it. When BUILD stays the
+// literal placeholder (local `trunk serve`), the cache name is simply fixed.
+const BUILD = "__BUILD__";
+// Channel is derived from the SW's own path (stable at /, dev under /dev/) so
+// the two channels get DISTINCT cache names on the same origin — and the purge
+// below only clears THIS channel's old caches, never the other's.
+const CHANNEL = self.location.pathname.indexOf("/dev/") !== -1 ? "dev" : "stable";
+const CACHE = `biab-${CHANNEL}-${BUILD}`;
 
 self.addEventListener("install", () => self.skipWaiting());
 
@@ -17,7 +23,10 @@ self.addEventListener("activate", (e) =>
   e.waitUntil(
     (async () => {
       const keys = await caches.keys();
-      await Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)));
+      const mine = `biab-${CHANNEL}-`;
+      await Promise.all(
+        keys.filter((k) => k.startsWith(mine) && k !== CACHE).map((k) => caches.delete(k))
+      );
       await self.clients.claim();
     })()
   )
