@@ -621,6 +621,7 @@ impl eframe::App for App {
 
         egui::TopBottomPanel::top("bar").show(ctx, |ui| {
             ui.add_space(12.0);
+            let mut vol_changed = false;
             ui.horizontal_wrapped(|ui| {
                 if ui.button("📂  Ouvrir").clicked() {
                     // Native picker, one step (no Ok modal). Poll for the result
@@ -682,7 +683,17 @@ impl eframe::App for App {
                     ui.separator();
                     ui.monospace(format!("{}:{:02}", secs / 60, secs % 60));
                 }
+
+                // Master volume rides in the transport row so it flows on the
+                // same line when there's room (only wrapping when truly needed),
+                // instead of a block that always forced its own line.
+                ui.separator();
+                ui.label("🔊");
+                vol_changed |= volume_slider(ui, "Global", &mut self.vol_master);
             });
+            if vol_changed {
+                self.apply_volumes();
+            }
 
             // Everything but the Tempo (transport bar) and Global volume knobs
             // lives under ⚙: the count-in, the instrument assignment, the
@@ -743,19 +754,6 @@ impl eframe::App for App {
                 if reset {
                     self.reset_sound();
                 } else if vol_changed {
-                    self.apply_volumes();
-                }
-            }
-
-            // Master volume — the one knob you reach for constantly, always
-            // visible (out of the ⚙ fold). The per-track sliders live under ⚙.
-            {
-                let mut vol_changed = false;
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("🔊 Volume :");
-                    vol_changed |= volume_slider(ui, "Global", &mut self.vol_master);
-                });
-                if vol_changed {
                     self.apply_volumes();
                 }
             }
