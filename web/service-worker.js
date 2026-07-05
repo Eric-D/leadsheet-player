@@ -8,6 +8,8 @@
 // references a now-deleted asset can never strand the app on a white screen.
 const VERSION = "v3";
 const CACHE = `biab-${VERSION}`;
+// (redeploy under a fresh commit sha: GitHub Pages keyed the previous deploy on
+// the shared main/release sha and would not re-publish the corrected artifact.)
 
 self.addEventListener("install", () => self.skipWaiting());
 
