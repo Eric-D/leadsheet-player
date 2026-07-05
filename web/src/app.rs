@@ -419,14 +419,16 @@ fn chord_root_minor(c: &parser::Chord) -> (u8, bool) {
     (c.root, suffix.starts_with('m'))
 }
 
-/// A labelled volume knob on a dB scale (−∞ … +6 dB, 0 dB = unity gain) — this
+/// A labelled volume knob on a dB scale (−∞ … +12 dB, 0 dB = unity gain) — this
 /// tracks the ear far better than a linear %. Stores the LINEAR gain in `*v`.
-/// Returns true if it changed.
+/// The master limiter catches the peaks, so the extra positive headroom is safe
+/// for pushing a quiet track well above unity. Returns true if it changed.
 fn volume_slider(ui: &mut egui::Ui, label: &str, v: &mut f32) -> bool {
     const FLOOR: f32 = -48.0; // slider bottom = mute (−∞)
-    let mut db = if *v <= 0.0001 { FLOOR } else { (20.0 * v.log10()).clamp(FLOOR, 6.0) };
+    const CEIL: f32 = 12.0; // +12 dB ≈ ×4 linear
+    let mut db = if *v <= 0.0001 { FLOOR } else { (20.0 * v.log10()).clamp(FLOOR, CEIL) };
     let resp = ui.add(
-        egui::Slider::new(&mut db, FLOOR..=6.0)
+        egui::Slider::new(&mut db, FLOOR..=CEIL)
             .text(label)
             .custom_formatter(|d, _| {
                 if d <= FLOOR as f64 {
@@ -684,28 +686,10 @@ impl eframe::App for App {
                 }
             });
 
-            // Instruments + volumes — folded by default (⚙) to keep the chart
-            // area large on phones/tablets.
-            if self.show_settings {
-                let mut changed = false;
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("🎹 Instruments :");
-                    instrument_part(ui, "Mélodie", "mel", &mut self.parts.melody_on, &mut self.parts.melody_instr, &mut changed);
-                    ui.separator();
-                    instrument_part(ui, "Accords", "chd", &mut self.parts.chords_on, &mut self.parts.chords_instr, &mut changed);
-                    ui.separator();
-                    instrument_part(ui, "Cordes", "str", &mut self.parts.strings_on, &mut self.parts.strings_instr, &mut changed);
-                    ui.separator();
-                    instrument_part(ui, "Basse", "bas", &mut self.parts.bass_on, &mut self.parts.bass_instr, &mut changed);
-                    ui.separator();
-                    if ui.toggle_value(&mut self.parts.drums_on, "🥁 Batterie").changed() {
-                        changed = true;
-                    }
-                });
-                if changed {
-                    self.reschedule_keep_pos();
-                }
-
+            // Volume mixer — always visible: it's the one control you reach for
+            // constantly, so it stays out of the ⚙ fold. The per-part instrument
+            // assignment (below) is the "advanced" bit and stays folded.
+            {
                 let mut vol_changed = false;
                 let mut reset = false;
                 // Volume labels = the actual instrument each bus plays, so the
@@ -739,6 +723,29 @@ impl eframe::App for App {
                     self.reset_sound();
                 } else if vol_changed {
                     self.apply_volumes();
+                }
+            }
+
+            // Instrument répartition (which instrument each part plays, on/off) +
+            // diagnostics — folded by default (⚙) to keep the chart area large.
+            if self.show_settings {
+                let mut changed = false;
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("🎹 Instruments :");
+                    instrument_part(ui, "Mélodie", "mel", &mut self.parts.melody_on, &mut self.parts.melody_instr, &mut changed);
+                    ui.separator();
+                    instrument_part(ui, "Accords", "chd", &mut self.parts.chords_on, &mut self.parts.chords_instr, &mut changed);
+                    ui.separator();
+                    instrument_part(ui, "Cordes", "str", &mut self.parts.strings_on, &mut self.parts.strings_instr, &mut changed);
+                    ui.separator();
+                    instrument_part(ui, "Basse", "bas", &mut self.parts.bass_on, &mut self.parts.bass_instr, &mut changed);
+                    ui.separator();
+                    if ui.toggle_value(&mut self.parts.drums_on, "🥁 Batterie").changed() {
+                        changed = true;
+                    }
+                });
+                if changed {
+                    self.reschedule_keep_pos();
                 }
 
                 // Diagnostics: render load, frame timing, exportable report.
