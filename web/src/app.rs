@@ -651,10 +651,8 @@ impl eframe::App for App {
                         self.stop();
                     }
                 });
-                ui.checkbox(&mut self.count_in, "Décompte")
-                    .on_hover_text("Un décompte batterie de 2 mesures avant le départ, comme dans Band-in-a-Box");
                 ui.toggle_value(&mut self.show_settings, "⚙")
-                    .on_hover_text("Instruments & volumes");
+                    .on_hover_text("Paramètres : décompte, instruments & volumes");
 
                 ui.separator();
                 ui.label("Tempo");
@@ -686,9 +684,13 @@ impl eframe::App for App {
                 }
             });
 
-            // Instrument répartition (which instrument each part plays, on/off) —
-            // folded by default (⚙); stays in its original spot, above the mixer.
+            // Everything but the Tempo (transport bar) and Global volume knobs
+            // lives under ⚙: the count-in, the instrument assignment, the
+            // per-track mix and the diagnostics.
             if self.show_settings {
+                ui.checkbox(&mut self.count_in, "Décompte")
+                    .on_hover_text("Un décompte batterie de 2 mesures avant le départ, comme dans Band-in-a-Box");
+
                 let mut changed = false;
                 ui.horizontal_wrapped(|ui| {
                     ui.label("🎹 Instruments :");
