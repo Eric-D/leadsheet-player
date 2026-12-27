@@ -1,0 +1,26 @@
+name: Tests
+
+# Run on pull requests, and called by deploy.yml before anything is published.
+on:
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Add wasm target
+        run: rustup target add wasm32-unknown-unknown
+
+      # Tests that need the private samples print "SKIPPED" here (they are never
+      # committed); the public ones cover the decoder, encoder, MIDI and arranger.
+      - name: Library tests
+        run: cargo test --locked -p leadsheet -- --show-output
+
+      - name: Type-check the web app
+        run: cargo check --locked -p biab-web --target wasm32-unknown-unknown

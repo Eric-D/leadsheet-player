@@ -20,7 +20,11 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+
   build:
+    needs: test
     runs-on: ubuntu-latest
     steps:
       - name: Checkout stable (release)
@@ -46,12 +50,12 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.toml') }}
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Install trunk
         uses: jetli/trunk-action@v0.5.0
         with:
-          version: latest
+          version: v0.21.14
 
       - name: Build stable -> /<repo>/
         run: |
@@ -60,7 +64,7 @@ jobs:
           # Stamp the SW so every build ships byte-different -> open PWAs auto-update.
           sed -i "s/__BUILD__/${TAG}/g" service-worker.js
           export BUILD_INFO="${TAG} (release) · $(date -u +%Y-%m-%d)"
-          trunk build --release --public-url "/${GITHUB_REPOSITORY#*/}/" --dist "$GITHUB_WORKSPACE/_site"
+          trunk build --release --locked --public-url "/${GITHUB_REPOSITORY#*/}/" --dist "$GITHUB_WORKSPACE/_site"
 
       - name: Build dev -> /<repo>/dev/
         run: |
@@ -68,7 +72,7 @@ jobs:
           cd dev/web
           sed -i "s/__BUILD__/${TAG}/g" service-worker.js
           export BUILD_INFO="${TAG} (dev) · $(date -u +%Y-%m-%d)"
-          trunk build --release --public-url "/${GITHUB_REPOSITORY#*/}/dev/" --dist "$GITHUB_WORKSPACE/_site/dev"
+          trunk build --release --locked --public-url "/${GITHUB_REPOSITORY#*/}/dev/" --dist "$GITHUB_WORKSPACE/_site/dev"
 
       - name: No Jekyll
         run: touch "$GITHUB_WORKSPACE/_site/.nojekyll"
