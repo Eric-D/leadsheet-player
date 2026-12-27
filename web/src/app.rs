@@ -69,6 +69,9 @@ pub struct App {
     cloud_loaded: bool,
     /// Set by the hashchange listener so a re-scan re-applies the config.
     cfg_dirty: Rc<std::cell::Cell<bool>>,
+    /// Config from a `#c=` link, waiting for the user's consent: a link must
+    /// never switch spaces (hence where « Envoyer » uploads) on its own.
+    pending_cfg: Option<cloud::Config>,
     show_qr: bool,
     show_library: bool,
     library: Vec<LibEntry>,
@@ -122,6 +125,7 @@ impl App {
             cloud_inbox: Rc::new(RefCell::new(None)),
             cloud_loaded: false,
             cfg_dirty: Rc::new(std::cell::Cell::new(false)),
+            pending_cfg: None,
             show_qr: false,
             show_library: false,
             library: Vec::new(),
@@ -314,6 +318,48 @@ impl App {
             a.schedule(song, factor, &parts, tick, false);
             a.resume();
             self.playing = true;
+        }
+    }
+
+    /// Ask before switching to the space carried by a link / QR code.
+    fn confirm_space(&mut self, ctx: &egui::Context) {
+        let Some(c) = self.pending_cfg.clone() else { return };
+        let mut answer = None;
+        egui::Window::new("☁ Rejoindre cet espace partagé ?")
+            .collapsible(false)
+            .resizable(false)
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_max_width(300.0);
+                ui.label("Ce lien connecte l'application à :");
+                ui.label(RichText::new(&c.url).strong());
+                ui.add_space(4.0);
+                ui.label("Ses morceaux seront ajoutés à ta bibliothèque, et « Envoyer » y enverra les tiens.");
+                if self.cloud.is_set() {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(format!("Il remplacera ton espace actuel : {}", self.cloud.url))
+                            .color(Color32::from_rgb(225, 70, 55)),
+                    );
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Annuler").clicked() {
+                        answer = Some(false);
+                    }
+                    if ui.button("Rejoindre").clicked() {
+                        answer = Some(true);
+                    }
+                });
+            });
+        if let Some(join) = answer {
+            self.pending_cfg = None;
+            if join {
+                self.cloud = c.clone();
+                cloud::save_config(&c);
+                cloud::sync_pull(c, self.cloud_inbox.clone(), self.library_inbox.clone(), ctx.clone());
+            }
         }
     }
 
@@ -546,7 +592,7 @@ impl eframe::App for App {
         }
 
         // Cloud space: load saved config once; if the page was opened with a
-        // `#c=<config>` link/QR, adopt it, persist it, and pull the space.
+        // `#c=<config>` link/QR, ask before adopting it (known space: just pull).
         if !self.cloud_loaded {
             self.cloud_loaded = true;
             self.cloud = cloud::load_config();
@@ -556,11 +602,15 @@ impl eframe::App for App {
         // Re-apply the config when the URL fragment changes (re-scan while open).
         if self.cfg_dirty.replace(false) {
             if let Some(c) = cloud::config_in_url() {
-                self.cloud = c.clone();
-                cloud::save_config(&c);
-                cloud::sync_pull(c, self.cloud_inbox.clone(), self.library_inbox.clone(), ctx.clone());
+                cloud::clear_url_fragment();
+                if c == self.cloud {
+                    cloud::sync_pull(c, self.cloud_inbox.clone(), self.library_inbox.clone(), ctx.clone());
+                } else {
+                    self.pending_cfg = Some(c);
+                }
             }
         }
+        self.confirm_space(ctx);
         if let Some(msg) = self.cloud_inbox.borrow_mut().take() {
             self.cloud_status = msg;
         }
@@ -577,8 +627,11 @@ impl eframe::App for App {
             self.import_files(dropped, ctx);
         }
 
-        // Spacebar toggles play / pause.
-        if ctx.input(|i| i.key_pressed(egui::Key::Space)) && self.song.is_some() {
+        // Spacebar toggles play / pause — unless it is being typed in a field.
+        if ctx.input(|i| i.key_pressed(egui::Key::Space))
+            && !ctx.wants_keyboard_input()
+            && self.song.is_some()
+        {
             if self.playing {
                 self.pause();
             } else {
@@ -589,12 +642,17 @@ impl eframe::App for App {
         // Advance playback state.
         let mut current_tick = 0u32;
         let mut finished = false;
-        if self.playing {
-            if let Some(a) = &mut self.audio {
+        if let Some(a) = &mut self.audio {
+            if self.playing {
                 a.pump(); // realise/prune the look-ahead window of notes
-                current_tick = a.position_ticks();
                 finished = a.finished();
             }
+            // Still scheduled while paused: the display stays where it stopped.
+            if a.is_scheduled() {
+                current_tick = a.position_ticks();
+            }
+        }
+        if self.playing {
             ctx.request_repaint();
         }
         if finished {
@@ -611,13 +669,6 @@ impl eframe::App for App {
 
         // Tick requested via a chord-chart click (applied after the UI borrow).
         let mut seek_tick: Option<u32> = None;
-
-        // Playhead tick for the beat counter / clock in the transport row.
-        let play_tick = if self.playing {
-            self.audio.as_ref().map_or(0, |a| a.position_ticks())
-        } else {
-            0
-        };
 
         egui::TopBottomPanel::top("bar").show(ctx, |ui| {
             ui.add_space(12.0);
@@ -678,7 +729,7 @@ impl eframe::App for App {
 
                     // Elapsed-time clock (MM:SS).
                     let actual_bpm = (s.tempo_bpm as f32 * self.tempo_factor).max(1.0) as f64;
-                    let secs = play_tick as f64 * 60.0 / (leadsheet::PPQ as f64 * actual_bpm);
+                    let secs = current_tick as f64 * 60.0 / (leadsheet::PPQ as f64 * actual_bpm);
                     let secs = secs as u32;
                     ui.separator();
                     ui.monospace(format!("{}:{:02}", secs / 60, secs % 60));
