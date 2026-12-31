@@ -7,26 +7,38 @@ use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 const INK: Color32 = Color32::from_rgb(30, 30, 35);
 const PAPER: Color32 = Color32::from_rgb(236, 232, 214);
 const ACCENT: Color32 = Color32::from_rgb(196, 60, 50);
-const HILITE: Color32 = Color32::from_rgba_premultiplied(80, 140, 220, 70);
+const NOW: Color32 = Color32::from_rgb(255, 217, 90); // bar being played
+const NOW_EDGE: Color32 = Color32::from_rgb(228, 72, 55);
+const NEXT_EDGE: Color32 = Color32::from_rgb(60, 120, 230); // bar coming next
 
 /// Standard guitar tuning, lowest string first (MIDI): E2 A2 D3 G3 B3 E4.
 const STRINGS: [u8; 6] = [40, 45, 50, 55, 59, 64];
 
+/// Bars to draw. A song with chords stops at the end of its form; without any
+/// (MIDI melody), fall back on its length, within reason.
 fn form_bars(song: &Song) -> u16 {
-    let last = song
-        .chords
-        .last()
-        .map(|c| c.bar)
-        .unwrap_or(0)
-        .max((song.bars).min(64));
+    let last = match song.chords.iter().map(|c| c.bar).max() {
+        Some(b) => b.max(song.form_bars).max(song.chorus_end),
+        None => song.bars.min(64),
+    };
     // Round up to a multiple of 4 for a tidy grid.
     (((last as u32 + 3) / 4) * 4).max(4) as u16
 }
 
 /// BiaB-style chord chart: four bars per row, chord names placed at the beat
 /// where they start (several per bar for syncopated songs). The current bar is
-/// highlighted during playback. Clicking returns the tick to seek playback to.
-pub fn chord_chart(ui: &mut Ui, song: &Song, current_bar: u16, follow: bool) -> Option<u32> {
+/// highlighted, the bar played next is outlined. The rows share `view_h` (the
+/// visible height) so the chart is as large as the screen allows, and scroll
+/// once they would get too small to read from a distance.
+/// Clicking returns the tick to seek playback to.
+pub fn chord_chart(
+    ui: &mut Ui,
+    song: &Song,
+    current_bar: u16,
+    next_bar: Option<u16>,
+    view_h: f32,
+    follow: bool,
+) -> Option<u32> {
     let bars = form_bars(song);
     // Last bar that actually belongs to the chart; padding bars beyond it are
     // dimmed, like BiaB greys out the "off-chart" measures.
@@ -36,8 +48,10 @@ pub fn chord_chart(ui: &mut Ui, song: &Song, current_bar: u16, follow: bool) -> 
     let rows = (bars + cols - 1) / cols;
     let avail_w = ui.available_width().max(320.0);
     let cell_w = avail_w / cols as f32;
-    let cell_h = 64.0;
-    let size = Vec2::new(avail_w, rows as f32 * cell_h + 8.0);
+    let min_h = if ui.ctx().screen_rect().size().min_elem() < 600.0 { 64.0 } else { 96.0 };
+    let cell_h = ((view_h - 4.0) / rows as f32).clamp(min_h, (cell_w * 1.2).clamp(min_h, 320.0));
+    let k = (cell_h / 64.0).min(2.0); // scale of the small marks (64 = base design)
+    let size = Vec2::new(avail_w, rows as f32 * cell_h);
     let (resp, painter) = ui.allocate_painter(size, Sense::click());
     let origin = resp.rect.min;
 
@@ -86,7 +100,7 @@ pub fn chord_chart(ui: &mut Ui, song: &Song, current_bar: u16, follow: bool) -> 
             painter.rect_filled(cell, 0.0, Color32::from_gray(178));
         }
         if bar == current_bar {
-            painter.rect_filled(cell, 0.0, HILITE);
+            painter.rect_filled(cell, 0.0, NOW);
         }
         painter.rect_stroke(cell, 0.0, Stroke::new(1.0, Color32::from_gray(170)));
 
@@ -94,13 +108,13 @@ pub fn chord_chart(ui: &mut Ui, song: &Song, current_bar: u16, follow: bool) -> 
         let part = song.part_markers.iter().find(|(b, _)| *b == bar).map(|(_, p)| *p);
         if let Some(p) = part {
             let (col_c, letter) = if p == 2 { (PART_B, "b") } else { (PART_A, "a") };
-            let box_r = Rect::from_min_size(cell.min, Vec2::new(26.0, 16.0));
+            let box_r = Rect::from_min_size(cell.min, Vec2::new(26.0, 16.0) * k);
             painter.rect_filled(box_r, 0.0, col_c);
             painter.text(
                 box_r.center(),
                 Align2::CENTER_CENTER,
                 format!("{bar}{letter}"),
-                FontId::proportional(11.0),
+                FontId::proportional((11.0 * k).round()),
                 Color32::WHITE,
             );
         } else {
@@ -108,7 +122,7 @@ pub fn chord_chart(ui: &mut Ui, song: &Song, current_bar: u16, follow: bool) -> 
                 cell.min + Vec2::new(4.0, 3.0),
                 Align2::LEFT_TOP,
                 bar.to_string(),
-                FontId::proportional(11.0),
+                FontId::proportional((11.0 * k).round()),
                 Color32::from_rgb(150, 90, 150),
             );
         }
@@ -124,71 +138,90 @@ pub fn chord_chart(ui: &mut Ui, song: &Song, current_bar: u16, follow: bool) -> 
             Vec2::new(cell_w, cell_h),
         )
     };
-    let thick = Stroke::new(3.0, ACCENT);
-    let dot = |painter: &egui::Painter, p: Pos2| painter.circle_filled(p, 2.2, ACCENT);
+    // (egui strokes a rect on its outside, so shrink by the full width.)
+    // Outlines go over the neighbouring cells, hence after them.
+    let outline = |bar: u16, w: f32, color: Color32| {
+        if bar >= 1 && bar <= bars {
+            painter.rect_stroke(cell_of(bar).shrink(w), 0.0, Stroke::new(w, color));
+        }
+    };
+    if let Some(n) = next_bar.filter(|&n| n != current_bar) {
+        outline(n, 4.0, NEXT_EDGE);
+    }
+    outline(current_bar, 5.0, NOW_EDGE);
+
+    let thick = Stroke::new(3.0 * k, ACCENT);
+    let dot = |painter: &egui::Painter, p: Pos2| painter.circle_filled(p, 2.2 * k, ACCENT);
     // Begin: ‖:  at the first bar of the repeated chorus.
     let first = song.chorus_begin.clamp(1, bars);
     {
         let c = cell_of(first);
-        painter.vline(c.min.x + 2.0, c.min.y + 6.0..=c.max.y - 6.0, thick);
-        dot(&painter, Pos2::new(c.min.x + 8.0, c.center().y - 6.0));
-        dot(&painter, Pos2::new(c.min.x + 8.0, c.center().y + 6.0));
+        painter.vline(c.min.x + 4.0 * k, c.min.y + 18.0 * k..=c.max.y - 6.0 * k, thick);
+        dot(&painter, Pos2::new(c.min.x + 10.0 * k, c.center().y - 6.0 * k));
+        dot(&painter, Pos2::new(c.min.x + 10.0 * k, c.center().y + 6.0 * k));
     }
     // End: :‖ ×N  at the last bar of the chorus.
     let last = song.chorus_end.clamp(first, bars);
     {
         let c = cell_of(last);
-        painter.vline(c.max.x - 2.0, c.min.y + 6.0..=c.max.y - 6.0, thick);
-        dot(&painter, Pos2::new(c.max.x - 8.0, c.center().y - 6.0));
-        dot(&painter, Pos2::new(c.max.x - 8.0, c.center().y + 6.0));
+        painter.vline(c.max.x - 4.0 * k, c.min.y + 18.0 * k..=c.max.y - 6.0 * k, thick);
+        dot(&painter, Pos2::new(c.max.x - 10.0 * k, c.center().y - 6.0 * k));
+        dot(&painter, Pos2::new(c.max.x - 10.0 * k, c.center().y + 6.0 * k));
         if song.choruses > 1 {
             painter.text(
-                Pos2::new(c.max.x - 14.0, c.min.y + 3.0),
+                Pos2::new(c.max.x - 8.0 * k, c.min.y + 2.0 * k),
                 Align2::RIGHT_TOP,
                 format!("×{}", song.choruses),
-                FontId::proportional(15.0),
+                FontId::proportional((14.0 * k).round()),
                 ACCENT,
             );
         }
     }
 
-    // How many chords share each bar — drives the font size so several chords
-    // fit on one row without overlapping.
-    let mut per_bar = vec![0u8; bars as usize + 2];
-    for c in &song.chords {
-        if c.bar >= 1 && c.bar <= bars {
-            per_bar[c.bar as usize] += 1;
+    // Chord names at their beat position within the bar.
+    let pad = 14.0 * k; // clears the repeat sign
+    let beat_w = (cell_w - pad - 4.0) / 4.0;
+    let text_of = |c: &leadsheet::Chord| format!("{}{}", c.text, ".".repeat(c.rest as usize));
+
+    // One font size per bar: as large as the row allows, but small enough for
+    // each name to fit before the next chord of the bar.
+    let max_font = (cell_h * 0.5).min(140.0);
+    let mut bar_font = vec![max_font; bars as usize + 1];
+    for (i, c) in song.chords.iter().enumerate() {
+        if c.bar < 1 || c.bar > bars {
+            continue;
         }
+        let cell = cell_of(c.bar);
+        if cell.max.y < clip.min.y || cell.min.y > clip.max.y {
+            continue; // off-screen row — skip
+        }
+        let end = match song.chords.get(i + 1) {
+            Some(n) if n.bar == c.bar && n.beat > c.beat => n.beat as f32,
+            _ => 4.0,
+        };
+        let sign = if c.bar == last && end == 4.0 { pad } else { 0.0 }; // end-repeat sign
+        let room = (end - c.beat as f32) * beat_w - 4.0 - sign;
+        const REF: f32 = 40.0; // text width is proportional to the font size
+        let w = painter.layout_no_wrap(text_of(c), FontId::proportional(REF), INK).size().x;
+        let f = &mut bar_font[c.bar as usize];
+        *f = f.min(REF * room / w.max(1.0)).max(12.0);
     }
 
-    // Chord names at their beat position within the bar.
     for c in &song.chords {
         if c.bar < 1 || c.bar > bars {
             continue;
         }
-        let col = (c.bar - 1) % cols;
-        let row = (c.bar - 1) / cols;
-        let cell = Rect::from_min_size(
-            origin + Vec2::new(col as f32 * cell_w, row as f32 * cell_h),
-            Vec2::new(cell_w, cell_h),
-        );
+        let cell = cell_of(c.bar);
         if cell.max.y < clip.min.y || cell.min.y > clip.max.y {
             continue; // off-screen row — skip
         }
-        let multi = per_bar[c.bar as usize] > 1;
-        let font = if multi { 18.0 } else { 30.0 };
-        let fx = (c.beat as f32 / 4.0) * (cell_w - 16.0);
-        // Rest/shot/hold: append the dots and colour the chord red, like BiaB.
-        let (txt, col) = if c.rest > 0 {
-            (format!("{}{}", c.text, ".".repeat(c.rest as usize)), ACCENT)
-        } else {
-            (c.text.clone(), INK)
-        };
+        // Rest/shot/hold: the dots are appended and the chord is red, like BiaB.
+        let col = if c.rest > 0 { ACCENT } else { INK };
         painter.text(
-            Pos2::new(cell.min.x + 8.0 + fx, cell.center().y + 4.0),
+            Pos2::new(cell.min.x + pad + c.beat as f32 * beat_w, cell.center().y + 6.0 * k),
             Align2::LEFT_CENTER,
-            &txt,
-            FontId::proportional(font),
+            text_of(c),
+            FontId::proportional(bar_font[c.bar as usize].floor()),
             col,
         );
     }
