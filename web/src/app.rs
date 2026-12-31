@@ -994,11 +994,36 @@ impl eframe::App for App {
             })
         });
         let mut collapse = false;
+        // Upright screens: under the chart, side by side, so the chart keeps the
+        // full width. Otherwise: a column on the right.
+        let portrait = screen.y > screen.x;
+        let show_diagrams = self.show_chords && self.song.is_some();
+        egui::TopBottomPanel::bottom("chord_panel_portrait").show_animated(ctx, show_diagrams && portrait, |ui| {
+            ui.add_space(4.0);
+            // Height budget first, the width follows (a diagram is 150 × 214).
+            let w = (screen.y * 0.27 * 150.0 / 214.0).min(ui.available_width() / 2.0 - 12.0);
+            ui.columns(2, |cols| {
+                let Some((cur, next)) = &panel_chords else {
+                    cols[0].label("Aucun accord.");
+                    return;
+                };
+                let diagrams = [("EN COURS", Some(cur)), ("SUIVANT", next.as_ref())];
+                for ((title, diag), ui) in diagrams.into_iter().zip(cols.iter_mut()) {
+                    let Some((name, root, minor)) = diag else { continue };
+                    ui.vertical_centered(|ui| {
+                        ui.set_max_width(w);
+                        ui.label(RichText::new(title).small().color(Color32::from_gray(140)));
+                        notation::chord_diagram(ui, name, *root, *minor, title == "EN COURS");
+                    });
+                }
+            });
+            ui.add_space(14.0); // room for the build stamp
+        });
         egui::SidePanel::right("chord_panel")
             .resizable(true)
             .default_width(172.0)
             .width_range(150.0..=480.0)
-            .show_animated(ctx, self.show_chords && self.song.is_some(), |ui| {
+            .show_animated(ctx, show_diagrams && !portrait, |ui| {
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.heading("Accord");
@@ -1318,27 +1343,35 @@ impl eframe::App for App {
                         &song.title
                     });
                     ui.add_space(12.0);
-                    ui.label(
-                        RichText::new(format!(
-                            "Ton : {}{}   ·   Tempo : {} BPM   ·   Style : {}",
-                            parser::pitch_class_name(song.key_pc),
-                            if song.key_minor { "m" } else { " majeur" },
-                            song.tempo_bpm,
-                            if song.style.is_empty() { "?" } else { &song.style }
-                        ))
-                        .color(Color32::from_gray(110)),
+                    let mut meta = format!(
+                        "Ton : {}{}",
+                        parser::pitch_class_name(song.key_pc),
+                        if song.key_minor { "m" } else { " majeur" },
                     );
+                    if !compact {
+                        meta.push_str(&format!("   ·   Tempo : {} BPM", song.tempo_bpm));
+                    }
+                    if !song.style.is_empty() {
+                        meta.push_str(&format!("   ·   Style : {}", song.style));
+                    }
+                    ui.label(RichText::new(meta).color(Color32::from_gray(if ui.visuals().dark_mode { 160 } else { 100 })));
                 })
                 .response
                 .rect;
 
             let tabs_rect = ui
                 .horizontal(|ui| {
-                    ui.selectable_value(&mut self.view, View::Chart, "🎼 Grille d'accords");
-                    ui.selectable_value(&mut self.view, View::Staff, "𝄞 Partition");
-                    ui.selectable_value(&mut self.view, View::Tab, "🎸 Tablature");
+                    // Short labels on phones, so all four fit on the line.
+                    let l = if compact {
+                        ["Grille", "Partition", "Tab", "Diagrammes"]
+                    } else {
+                        ["🎼 Grille d'accords", "𝄞 Partition", "🎸 Tablature", "🎸 Diagrammes"]
+                    };
+                    ui.selectable_value(&mut self.view, View::Chart, l[0]);
+                    ui.selectable_value(&mut self.view, View::Staff, l[1]);
+                    ui.selectable_value(&mut self.view, View::Tab, l[2]);
                     ui.separator();
-                    ui.toggle_value(&mut self.show_chords, "🎸 Diagrammes");
+                    ui.toggle_value(&mut self.show_chords, l[3]);
                 })
                 .response
                 .rect;

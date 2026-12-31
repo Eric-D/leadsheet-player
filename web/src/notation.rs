@@ -612,9 +612,9 @@ pub fn chord_diagram(ui: &mut Ui, name: &str, root_pc: u8, minor: bool, active: 
     let (resp, painter) = ui.allocate_painter(Vec2::new(w, h), Sense::hover());
     let o = resp.rect.min;
 
-    if active {
-        painter.rect_filled(resp.rect, 6.0 * s, Color32::from_rgb(247, 240, 248));
-    }
+    // Always on paper: the ink colours below are unreadable on the dark theme.
+    let paper = if active { Color32::from_rgb(250, 242, 251) } else { Color32::from_rgb(226, 224, 230) };
+    painter.rect_filled(resp.rect, 6.0 * s, paper);
 
     // Title: chord symbol + French name.
     painter.text(
@@ -681,8 +681,10 @@ pub fn chord_diagram(ui: &mut Ui, name: &str, root_pc: u8, minor: bool, active: 
     for (si, &f) in shape.frets.iter().enumerate() {
         let x = left + si as f32 * dx;
         if f < 0 {
-            painter.text(Pos2::new(x, top - 13.0 * s), Align2::CENTER_CENTER, "✕",
-                FontId::proportional(14.0 * s), FRAME);
+            // Drawn by hand: the bundled font has no ✕ glyph.
+            let (c, r, st) = (Pos2::new(x, top - 12.0 * s), 4.5 * s, Stroke::new(1.8 * s, FRAME));
+            painter.line_segment([c - Vec2::splat(r), c + Vec2::splat(r)], st);
+            painter.line_segment([c + Vec2::new(-r, r), c + Vec2::new(r, -r)], st);
         } else if f == 0 {
             painter.circle_stroke(Pos2::new(x, top - 12.0 * s), 5.0 * s, Stroke::new(1.6 * s, FRAME));
         }
@@ -725,7 +727,7 @@ pub fn finger_legend(ui: &mut Ui) {
         Align2::LEFT_CENTER,
         "Doigts",
         FontId::proportional(11.0),
-        FRAME,
+        ui.visuals().text_color(),
     );
     let mut x = o.x + 48.0;
     for f in 1..=4u8 {
