@@ -302,9 +302,18 @@
           }).then(function (r) { return r.ok ? r.json() : Promise.reject("HTTP " + r.status); });
         }
         window.cloud = {
-          // Upload the whole local library to the space.
+          // Upload the local library to the space. space_save REPLACES the whole
+          // blob, so read it first and carry over the songs this device doesn't
+          // have. If the read fails, nothing is written. Resolves to [sent, kept].
           push: function (url, anon, space) {
-            return allSongs().then(function (songs) { return rpc(url, anon, "space_save", { k: space, d: songs }).then(function () { return songs.length; }); });
+            return Promise.all([allSongs(), rpc(url, anon, "space_get", { k: space })]).then(function (r) {
+              var songs = r[0], remote = r[1] === null ? [] : r[1]; // null = new space
+              if (!Array.isArray(remote)) return Promise.reject("unexpected space content");
+              var mine = new Set(songs.map(function (g) { return g.title || g.name; }));
+              var kept = remote.filter(function (g) { return !mine.has(g.title || g.name); });
+              return rpc(url, anon, "space_save", { k: space, d: songs.concat(kept) })
+                .then(function () { return [songs.length, kept.length]; });
+            });
           },
           // Download the space's songs into the local library (skip titles we already have).
           pull: function (url, anon, space) {

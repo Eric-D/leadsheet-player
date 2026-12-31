@@ -19,7 +19,7 @@ extern "C" {
     fn save(s: &str);
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Config {
     pub url: String,
     pub anon: String,
@@ -100,14 +100,32 @@ pub fn config_in_url() -> Option<Config> {
     from_fragment(val)
 }
 
+/// Drop the `#c=...` fragment once handled, so a reload doesn't re-apply it and
+/// the space key doesn't linger in the address bar / history.
+pub fn clear_url_fragment() {
+    let Some(w) = web_sys::window() else { return };
+    let loc = w.location();
+    if let (Ok(path), Ok(search), Ok(history)) = (loc.pathname(), loc.search(), w.history()) {
+        let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&format!("{path}{search}")));
+    }
+}
+
 pub type StatusInbox = Rc<RefCell<Option<String>>>;
 
-/// Upload the local library to the space.
+/// Upload the local library to the space. Songs that only exist in the space are
+/// kept (see `cloud.push` in index.html), so a near-empty device can't wipe it.
 pub fn sync_push(c: Config, status: StatusInbox, ctx: egui::Context) {
     wasm_bindgen_futures::spawn_local(async move {
         let msg = match push(&c.url, &c.anon, &c.space).await {
-            Ok(n) => format!("Envoyé ({} morceaux)", n.as_f64().unwrap_or(0.0) as i64),
-            Err(_) => "Échec de l'envoi (vérifie l'URL/clé/espace).".into(),
+            Ok(v) => {
+                let v = js_sys::Array::from(&v); // [sent, kept]
+                let n = |i| v.get(i).as_f64().unwrap_or(0.0) as i64;
+                match n(1) {
+                    0 => format!("Envoyé ({} morceaux)", n(0)),
+                    kept => format!("Envoyé ({} morceaux) — {kept} autres conservés dans l'espace", n(0)),
+                }
+            }
+            Err(_) => "Échec de l'envoi, l'espace n'a pas été modifié (vérifie l'URL/clé/espace).".into(),
         };
         *status.borrow_mut() = Some(msg);
         ctx.request_repaint();

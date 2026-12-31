@@ -5,15 +5,21 @@
 use crate::model::{Song, TICKS_PER_BAR};
 use crate::style::Style;
 
-/// Chord-tone intervals (from the root) for a Band-in-a-Box chord-type index.
-/// Picks the right 3rd/5th so minor chords don't sound a major 3rd (the cause
-/// of the clash on minor-key songs like "eyes of the tiger").
+/// Chord-tone intervals (from the root) for a Band-in-a-Box chord-type index
+/// (see `type_suffix` in `formats::biab`). Three notes at most: 7ths and
+/// extensions are left out, but no voicing may contain a note that CONTRADICTS
+/// the chord (a major 3rd under a sus4, a perfect 5th under a b5…).
 fn voicing(ext: u8) -> &'static [u8] {
     match ext {
-        32 | 33 => &[0, 3, 6],                              // dim / dim7
-        16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 => &[0, 3, 7], // minor family (m, m6, m7, …)
-        4 => &[0, 4, 8],                                    // augmented
-        _ => &[0, 4, 7],                                    // major / dominant / default
+        32 | 33 => &[0, 3, 6],          // dim7, dim
+        17 => &[0, 3, 8],               // m#5
+        16 | 18..=23 => &[0, 3, 7],     // minor family (m, m6, m7, …)
+        3 | 88 => &[0, 4, 6],           // (b5), 7b5
+        4 | 56 => &[0, 4, 8],           // +, 7#5
+        15 => &[0, 2, 7],               // sus2
+        128 | 134 | 177 | 184 => &[0, 5, 7], // 7sus, 9sus, sus4
+        40 => &[0, 7],                  // power chord
+        _ => &[0, 4, 7],                // major / dominant / default
     }
 }
 
@@ -48,7 +54,7 @@ pub struct Event {
 }
 
 /// Produce events: the melody as-is, plus bass + comped chords on the style's
-/// pattern beats. (Skeleton: comps a plain triad; quality-aware voicings later.)
+/// pattern beats. (Skeleton: comps triads; no 7ths yet.)
 pub fn arrange(song: &Song, style: &Style) -> Vec<Event> {
     let beat = TICKS_PER_BAR / 4;
     let mut out = Vec::new();
@@ -78,6 +84,8 @@ pub fn arrange(song: &Song, style: &Style) -> Vec<Event> {
             .unwrap_or(start + TICKS_PER_BAR)
             .max(start + beat);
         let ivs = voicing(c.ext); // quality-aware: minor 3rd for minor chords, etc.
+        // The bass plays the slash note when there is one (D/F# → F#).
+        let bass_pc = if c.bass <= 11 { c.bass } else { c.root };
 
         let mut emit = |t: u32, onset: bool| {
             let bar_no = (t / TICKS_PER_BAR) as u16 + 1;
@@ -88,7 +96,7 @@ pub fn arrange(song: &Song, style: &Style) -> Vec<Event> {
             // Always voice the chord at its onset, so every chord change sounds
             // (crucial for syncopation); fill the rest on the pattern beats.
             if onset || bass_on {
-                out.push(Event { tick: t, pitch: 36 + c.root, vel: 90, dur: beat, instrument: style.bass.instrument, part: Part::Bass });
+                out.push(Event { tick: t, pitch: 36 + bass_pc, vel: 90, dur: beat, instrument: style.bass.instrument, part: Part::Bass });
             }
             if onset || comp_on {
                 for &iv in ivs {
@@ -113,6 +121,48 @@ pub fn arrange(song: &Song, style: &Style) -> Vec<Event> {
 mod tests {
     use super::*;
     use crate::model::{Chord, Song};
+
+    /// Pitch classes played by `part` on the first beat of a one-chord song.
+    fn played(root: u8, ext: u8, bass: u8, part: Part) -> Vec<u8> {
+        let mut s = Song::default();
+        s.chords = vec![Chord { bar: 1, beat: 0, tick: 0, text: String::new(), root, ext, bass, rest: 0 }];
+        arrange(&s, &Style::default())
+            .into_iter()
+            .filter(|e| e.part == part && e.tick == 0)
+            .map(|e| e.pitch % 12)
+            .collect()
+    }
+
+    #[test]
+    fn slash_chord_plays_its_bass_note() {
+        assert_eq!(played(2, 1, 6, Part::Bass), [6], "D/F# → F#");
+        assert_eq!(played(2, 1, 0, Part::Bass), [0], "D/C → C (pitch class 0 is a real bass)");
+        assert_eq!(played(2, 1, 255, Part::Bass), [2], "D → D");
+        assert_eq!(played(2, 1, 6, Part::Comp), [2, 6, 9], "the chord itself is unchanged");
+    }
+
+    #[test]
+    fn voicings_match_the_chord_quality() {
+        for (ext, want) in [
+            (1, vec![0, 4, 7]),   // C
+            (64, vec![0, 4, 7]),  // C7
+            (19, vec![0, 3, 7]),  // Cm7
+            (17, vec![0, 3, 8]),  // Cm#5
+            (33, vec![0, 3, 6]),  // Cdim
+            (3, vec![0, 4, 6]),   // C(b5)
+            (88, vec![0, 4, 6]),  // C7b5
+            (4, vec![0, 4, 8]),   // C+
+            (56, vec![0, 4, 8]),  // C7#5
+            (15, vec![0, 2, 7]),  // Csus2
+            (128, vec![0, 5, 7]), // C7sus
+            (134, vec![0, 5, 7]), // C9sus
+            (177, vec![0, 5, 7]), // Csus4
+            (184, vec![0, 5, 7]), // Csus4
+            (40, vec![0, 7]),     // C5
+        ] {
+            assert_eq!(played(0, ext, 255, Part::Comp), want, "chord type {ext}");
+        }
+    }
 
     #[test]
     fn minor_chord_voices_minor_third_not_major() {
