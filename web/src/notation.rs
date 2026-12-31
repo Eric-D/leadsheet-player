@@ -55,7 +55,17 @@ pub fn chord_chart(
     let (resp, painter) = ui.allocate_painter(size, Sense::click());
     let origin = resp.rect.min;
 
-    painter.rect_filled(resp.rect, 0.0, PAPER);
+    // Bars are separate rounded cards, with a small gap between them.
+    const ROUND: f32 = 5.0;
+    let cell_of = |bar: u16| -> Rect {
+        let col = (bar - 1) % cols;
+        let row = (bar - 1) / cols;
+        Rect::from_min_size(
+            origin + Vec2::new(col as f32 * cell_w, row as f32 * cell_h),
+            Vec2::new(cell_w, cell_h),
+        )
+        .shrink(2.0)
+    };
 
     // Translate a click into the tick of the cell + beat it landed on.
     let mut clicked_tick = None;
@@ -83,33 +93,28 @@ pub fn chord_chart(
     // painting the off-screen ones every frame is what was costing FPS.
     let clip = painter.clip_rect();
     for bar in 1..=bars {
-        let col = (bar - 1) % cols;
-        let row = (bar - 1) / cols;
-        let cell = Rect::from_min_size(
-            origin + Vec2::new(col as f32 * cell_w, row as f32 * cell_h),
-            Vec2::new(cell_w, cell_h),
-        );
+        let cell = cell_of(bar);
         if bar == current_bar {
             active_cell = Some(cell); // tracked even off-screen (for auto-follow)
         }
         if cell.max.y < clip.min.y || cell.min.y > clip.max.y {
             continue;
         }
-        if bar > last_used {
-            // Off-chart / unused bar — dimmed like BiaB.
-            painter.rect_filled(cell, 0.0, Color32::from_gray(178));
-        }
-        if bar == current_bar {
-            painter.rect_filled(cell, 0.0, NOW);
-        }
-        painter.rect_stroke(cell, 0.0, Stroke::new(1.0, Color32::from_gray(170)));
+        let fill = if bar == current_bar {
+            NOW
+        } else if bar > last_used {
+            Color32::from_gray(150) // off-chart / unused bar — dimmed like BiaB
+        } else {
+            PAPER
+        };
+        painter.rect_filled(cell, ROUND, fill);
 
         // Part marker (substyle A/B) as a coloured box with "<bar><a|b>".
         let part = song.part_markers.iter().find(|(b, _)| *b == bar).map(|(_, p)| *p);
         if let Some(p) = part {
             let (col_c, letter) = if p == 2 { (PART_B, "b") } else { (PART_A, "a") };
             let box_r = Rect::from_min_size(cell.min, Vec2::new(26.0, 16.0) * k);
-            painter.rect_filled(box_r, 0.0, col_c);
+            painter.rect_filled(box_r, ROUND, col_c);
             painter.text(
                 box_r.center(),
                 Align2::CENTER_CENTER,
@@ -119,7 +124,7 @@ pub fn chord_chart(
             );
         } else {
             painter.text(
-                cell.min + Vec2::new(4.0, 3.0),
+                cell.min + Vec2::new(7.0, 5.0),
                 Align2::LEFT_TOP,
                 bar.to_string(),
                 FontId::proportional((11.0 * k).round()),
@@ -130,19 +135,10 @@ pub fn chord_chart(
 
     // Repeat structure: a begin sign at bar 1 and an end sign at the last bar
     // of the form, annotated with the chorus count (the form repeats N times).
-    let cell_of = |bar: u16| -> Rect {
-        let col = (bar - 1) % cols;
-        let row = (bar - 1) / cols;
-        Rect::from_min_size(
-            origin + Vec2::new(col as f32 * cell_w, row as f32 * cell_h),
-            Vec2::new(cell_w, cell_h),
-        )
-    };
     // (egui strokes a rect on its outside, so shrink by the full width.)
-    // Outlines go over the neighbouring cells, hence after them.
     let outline = |bar: u16, w: f32, color: Color32| {
         if bar >= 1 && bar <= bars {
-            painter.rect_stroke(cell_of(bar).shrink(w), 0.0, Stroke::new(w, color));
+            painter.rect_stroke(cell_of(bar).shrink(w), ROUND, Stroke::new(w, color));
         }
     };
     if let Some(n) = next_bar.filter(|&n| n != current_bar) {
@@ -183,6 +179,13 @@ pub fn chord_chart(
     let beat_w = (cell_w - pad - 4.0) / 4.0;
     let text_of = |c: &leadsheet::Chord| format!("{}{}", c.text, ".".repeat(c.rest as usize));
 
+    // A bar with a single chord from beat 1 — the usual case — centres it.
+    let mut per_bar = vec![0u8; bars as usize + 1];
+    for c in song.chords.iter().filter(|c| c.bar >= 1 && c.bar <= bars) {
+        per_bar[c.bar as usize] = per_bar[c.bar as usize].saturating_add(1);
+    }
+    let centred = |c: &leadsheet::Chord| per_bar[c.bar as usize] == 1 && c.beat == 0;
+
     // One font size per bar: as large as the row allows, but small enough for
     // each name to fit before the next chord of the bar.
     let max_font = (cell_h * 0.5).min(140.0);
@@ -200,7 +203,12 @@ pub fn chord_chart(
             _ => 4.0,
         };
         let sign = if c.bar == last && end == 4.0 { pad } else { 0.0 }; // end-repeat sign
-        let room = (end - c.beat as f32) * beat_w - 4.0 - sign;
+        let room = if centred(c) {
+            // Only the bars with a repeat sign need the wide margin.
+            cell.width() - 2.0 * if c.bar == first || c.bar == last { pad } else { 7.0 }
+        } else {
+            (end - c.beat as f32) * beat_w - 4.0 - sign
+        };
         const REF: f32 = 40.0; // text width is proportional to the font size
         let w = painter.layout_no_wrap(text_of(c), FontId::proportional(REF), INK).size().x;
         let f = &mut bar_font[c.bar as usize];
@@ -217,9 +225,15 @@ pub fn chord_chart(
         }
         // Rest/shot/hold: the dots are appended and the chord is red, like BiaB.
         let col = if c.rest > 0 { ACCENT } else { INK };
+        let y = cell.center().y + 4.0 * k;
+        let (pos, align) = if centred(c) {
+            (Pos2::new(cell.center().x, y), Align2::CENTER_CENTER)
+        } else {
+            (Pos2::new(cell.min.x + pad + c.beat as f32 * beat_w, y), Align2::LEFT_CENTER)
+        };
         painter.text(
-            Pos2::new(cell.min.x + pad + c.beat as f32 * beat_w, cell.center().y + 6.0 * k),
-            Align2::LEFT_CENTER,
+            pos,
+            align,
             text_of(c),
             FontId::proportional(bar_font[c.bar as usize].floor()),
             col,
@@ -612,9 +626,9 @@ pub fn chord_diagram(ui: &mut Ui, name: &str, root_pc: u8, minor: bool, active: 
     let (resp, painter) = ui.allocate_painter(Vec2::new(w, h), Sense::hover());
     let o = resp.rect.min;
 
-    if active {
-        painter.rect_filled(resp.rect, 6.0 * s, Color32::from_rgb(247, 240, 248));
-    }
+    // Always on paper: the ink colours below are unreadable on the dark theme.
+    let paper = if active { Color32::from_rgb(250, 242, 251) } else { Color32::from_rgb(226, 224, 230) };
+    painter.rect_filled(resp.rect, 6.0 * s, paper);
 
     // Title: chord symbol + French name.
     painter.text(
@@ -681,8 +695,10 @@ pub fn chord_diagram(ui: &mut Ui, name: &str, root_pc: u8, minor: bool, active: 
     for (si, &f) in shape.frets.iter().enumerate() {
         let x = left + si as f32 * dx;
         if f < 0 {
-            painter.text(Pos2::new(x, top - 13.0 * s), Align2::CENTER_CENTER, "✕",
-                FontId::proportional(14.0 * s), FRAME);
+            // Drawn by hand: the bundled font has no ✕ glyph.
+            let (c, r, st) = (Pos2::new(x, top - 12.0 * s), 4.5 * s, Stroke::new(1.8 * s, FRAME));
+            painter.line_segment([c - Vec2::splat(r), c + Vec2::splat(r)], st);
+            painter.line_segment([c + Vec2::new(-r, r), c + Vec2::new(r, -r)], st);
         } else if f == 0 {
             painter.circle_stroke(Pos2::new(x, top - 12.0 * s), 5.0 * s, Stroke::new(1.6 * s, FRAME));
         }
@@ -725,7 +741,7 @@ pub fn finger_legend(ui: &mut Ui) {
         Align2::LEFT_CENTER,
         "Doigts",
         FontId::proportional(11.0),
-        FRAME,
+        ui.visuals().text_color(),
     );
     let mut x = o.x + 48.0;
     for f in 1..=4u8 {

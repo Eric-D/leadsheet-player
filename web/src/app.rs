@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use crate::audio::{AudioEngine, Parts, PRESETS};
 use crate::cloud;
+use crate::controls::{self, Icon, Look};
 use crate::library::{self, LibEntry, LibInbox};
 use leadsheet::{self as parser, Song, TICKS_PER_BAR};
 use crate::notation;
@@ -174,6 +175,7 @@ impl App {
                 self.file_name = name;
                 self.current_bytes = Some(bytes);
                 self.user_song = true;
+                self.show_library = false; // opened from there: show the song
                 self.error = None;
                 if let Some(a) = &mut self.audio {
                     a.stop();
@@ -385,85 +387,152 @@ impl App {
         }
     }
 
-    /// Transport row, first part: open, library, play / stop, settings.
-    fn transport_controls(&mut self, ui: &mut egui::Ui) {
-        if ui.button("📂  Ouvrir").clicked() {
-            // Native picker, one step (no Ok modal). Poll for the result
-            // for a while (the file is read asynchronously).
-            js_open_file();
-            self.file_poll_until = ui.input(|i| i.time) + 120.0;
-        }
-        if library::available() {
-            ui.toggle_value(&mut self.show_library, "📚 Bibliothèque");
-        }
-        ui.separator();
-
-        // Finger-friendly transport buttons (global narrow-screen sizing
-        // adds the padding; avoid a forced min width that breaks wrapping).
-        let big = |label: &str| egui::Button::new(RichText::new(label).size(20.0));
-        let has_song = self.song.is_some();
-        ui.add_enabled_ui(has_song, |ui| {
-            // Use geometric glyphs that the bundled font actually renders
-            // (the media symbols ⏸/⏹ show as tofu boxes).
-            if self.playing {
-                if ui.add(big("⏸")).on_hover_text("Pause").clicked() {
-                    self.pause();
-                }
-            } else if ui.add(big("▶")).on_hover_text("Lecture").clicked() {
-                self.play();
+    /// Top of the screen: what is being played, and the beat.
+    fn header(&mut self, ui: &mut egui::Ui, current_tick: u32, compact: bool, menu: bool) {
+        let h = if compact { 44.0 } else { 54.0 };
+        ui.spacing_mut().item_spacing.x = 12.0;
+        ui.horizontal(|ui| {
+            if menu
+                && controls::icon_button(ui, egui::vec2(h, h), Icon::Menu, Look::Plain)
+                    .on_hover_text("Morceaux")
+                    .clicked()
+            {
+                self.show_library = !self.show_library;
             }
-            if ui.add(big("⏹")).on_hover_text("Stop").clicked() {
-                self.stop();
-            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                const BEATS: u32 = 4;
+                let beat = (current_tick / (TICKS_PER_BAR / BEATS)) % BEATS;
+                controls::beats(ui, if compact { 27.0 } else { 40.0 }, BEATS, beat, self.playing);
+                let (title, meta) = match &self.song {
+                    Some(s) => {
+                        let title = if s.title.is_empty() { "(sans titre)" } else { &s.title };
+                        let mut meta = format!(
+                            "{}{}",
+                            parser::pitch_class_name(s.key_pc),
+                            if s.key_minor { " mineur" } else { " majeur" },
+                        );
+                        if s.form_bars > 0 {
+                            meta.push_str(&format!(" · {} mes.", s.form_bars));
+                            if s.choruses > 1 {
+                                meta.push_str(&format!(" ×{}", s.choruses));
+                            }
+                        }
+                        if !s.style.is_empty() {
+                            meta.push_str(&format!(" · {}", s.style));
+                        }
+                        (title, meta)
+                    }
+                    None => ("Aucun morceau", String::new()),
+                };
+                controls::title_block(ui, h, title, &meta);
+            });
         });
-        ui.toggle_value(&mut self.show_settings, "⚙")
-            .on_hover_text("Paramètres : décompte, instruments & volumes");
     }
 
-    /// Transport row, second part: tempo and elapsed time.
-    fn tempo_controls(&mut self, ui: &mut egui::Ui, current_tick: u32) {
-        // Steps rather than a slider: hitting a value with a finger was
-        // a matter of luck. Tapping the value goes back to 100 %.
-        let pct = (self.tempo_factor * 100.0).round();
-        let square = egui::Vec2::splat(ui.spacing().interact_size.y);
-        let step = |t: &str| egui::Button::new(RichText::new(t).size(22.0)).min_size(square);
-        let mut new_pct = pct;
-        if ui.add_enabled(pct > 25.0, step("−")).on_hover_text("Ralentir de 5 %").clicked() {
-            new_pct = pct - 5.0;
+    /// The views, plus the fingerings that can go with any of them.
+    fn destinations(&mut self, ui: &mut egui::Ui, size: egui::Vec2, labels: bool) {
+        for (view, icon, label) in [
+            (View::Chart, Icon::Chart, "Grille"),
+            (View::Staff, Icon::Staff, "Partition"),
+            (View::Tab, Icon::Tab, "Tablature"),
+        ] {
+            if controls::destination(ui, size, icon, label, self.view == view, labels) {
+                self.view = view;
+            }
         }
-        if ui
-            .add(egui::Button::new(format!("{pct:.0} %")).min_size(egui::vec2(72.0, square.y)))
-            .on_hover_text("Revenir à 100 %")
-            .clicked()
-        {
-            new_pct = 100.0;
+        if controls::destination(ui, size, Icon::Fingers, "Doigtés", self.show_chords, labels) {
+            self.show_chords = !self.show_chords;
         }
-        if ui.add_enabled(pct < 200.0, step("+")).on_hover_text("Accélérer de 5 %").clicked() {
-            new_pct = pct + 5.0;
-        }
-        if new_pct != pct {
-            self.tempo_factor = new_pct.clamp(25.0, 200.0) / 100.0;
-            self.reschedule_keep_pos();
-        }
+    }
+
+    /// Bottom of the screen, under the thumbs: everything needed while playing.
+    /// Returns the tick to jump to when the position bar was used.
+    fn transport(&mut self, ui: &mut egui::Ui, current_tick: u32, compact: bool) -> Option<u32> {
+        let h = if compact { 48.0 } else { 56.0 };
+        ui.spacing_mut().item_spacing = egui::vec2(if compact { 8.0 } else { 12.0 }, 4.0);
+        let mut seek = None;
         if let Some(s) = &self.song {
-            let bpm = (s.tempo_bpm as f32 * self.tempo_factor).round() as i32;
-            ui.label(format!("{bpm} BPM"));
-
-            // Elapsed-time clock (MM:SS).
-            let actual_bpm = (s.tempo_bpm as f32 * self.tempo_factor).max(1.0) as f64;
-            let secs = current_tick as f64 * 60.0 / (leadsheet::PPQ as f64 * actual_bpm);
-            let secs = secs as u32;
-            ui.separator();
-            ui.monospace(format!("{}:{:02}", secs / 60, secs % 60));
+            let total = performance_ticks(s);
+            let bpm = (s.tempo_bpm as f32 * self.tempo_factor).max(1.0) as f64;
+            let clock = |tick: u32| {
+                let secs = (tick as f64 * 60.0 / (leadsheet::PPQ as f64 * bpm)) as u32;
+                format!("{}:{:02}", secs / 60, secs % 60)
+            };
+            let frac = current_tick as f32 / total as f32;
+            seek = controls::progress(ui, frac, &clock(current_tick.min(total)), &clock(total))
+                .map(|f| (f * total as f32) as u32);
         }
-    }
 
-    /// Transport row, last part: the global volume.
-    fn master_volume(&mut self, ui: &mut egui::Ui) {
-        ui.label("🔊");
-        if volume_slider(ui, &mut self.vol_master, 260.0) {
+        // Phones: the volume gets its own line, everything else fits on one.
+        let narrow = ui.available_width() < 560.0;
+        ui.horizontal(|ui| {
+            let gap = ui.spacing().item_spacing.x;
+            let square = egui::Vec2::splat(h);
+            let value_w = if compact { 62.0 } else { 88.0 };
+            let play_w = if narrow {
+                (ui.available_width() - 4.0 * h - value_w - 5.0 * gap).clamp(h, 200.0)
+            } else {
+                120.0
+            };
+            ui.add_enabled_ui(self.song.is_some(), |ui| {
+                if controls::icon_button(ui, square, Icon::Start, Look::Tonal)
+                    .on_hover_text("Arrêter et revenir au début")
+                    .clicked()
+                {
+                    self.stop();
+                }
+                let icon = if self.playing { Icon::Pause } else { Icon::Play };
+                if controls::icon_button(ui, egui::vec2(play_w, h), icon, Look::Primary)
+                    .on_hover_text("Lecture / pause (espace)")
+                    .clicked()
+                {
+                    if self.playing {
+                        self.pause();
+                    } else {
+                        self.play();
+                    }
+                }
+            });
+
+            // Tempo in steps: a slider can't be aimed with a finger. Tapping the
+            // value goes back to 100 %.
+            let pct = (self.tempo_factor * 100.0).round();
+            let mut new_pct = pct;
+            if controls::icon_button(ui, square, Icon::Minus, Look::Tonal).on_hover_text("Ralentir de 5 %").clicked() {
+                new_pct = pct - 5.0;
+            }
+            let bpm = self.song.as_ref().map_or(0.0, |s| s.tempo_bpm as f32 * self.tempo_factor);
+            if controls::value_button(ui, egui::vec2(value_w, h), &format!("{pct:.0} %"), &format!("{bpm:.0} BPM"))
+                .on_hover_text("Tempo : toucher pour revenir à 100 %")
+                .clicked()
+            {
+                new_pct = 100.0;
+            }
+            if controls::icon_button(ui, square, Icon::Plus, Look::Tonal).on_hover_text("Accélérer de 5 %").clicked() {
+                new_pct = pct + 5.0;
+            }
+            let new_pct = new_pct.clamp(25.0, 200.0);
+            if new_pct != pct {
+                self.tempo_factor = new_pct / 100.0;
+                self.reschedule_keep_pos();
+            }
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if controls::icon_button(ui, square, Icon::Mixer, if self.show_settings { Look::Primary } else { Look::Tonal })
+                    .on_hover_text("Décompte, instruments et volumes")
+                    .clicked()
+                {
+                    self.show_settings = !self.show_settings;
+                }
+                if !narrow && controls::volume(ui, h, &mut self.vol_master) {
+                    self.apply_volumes();
+                }
+            });
+        });
+        if narrow && controls::volume(ui, 38.0, &mut self.vol_master) {
             self.apply_volumes();
         }
+        seek
     }
 
     /// Ask before deleting a library song.
@@ -525,6 +594,21 @@ impl App {
 /// the default; phones get a tighter version to keep room for the chart.
 fn apply_touch_style(ctx: &egui::Context, compact: bool) {
     use egui::{FontId, TextStyle};
+    for (theme, mut v, pal) in [
+        (egui::Theme::Dark, egui::Visuals::dark(), controls::DARK),
+        (egui::Theme::Light, egui::Visuals::light(), controls::LIGHT),
+    ] {
+        v.panel_fill = pal.surface;
+        v.window_fill = pal.surface;
+        v.override_text_color = Some(pal.text);
+        v.selection.bg_fill = pal.container;
+        v.widgets.inactive.weak_bg_fill = pal.tonal;
+        v.widgets.inactive.bg_fill = pal.tonal;
+        for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
+            w.rounding = 10.0.into();
+        }
+        ctx.set_visuals_of(theme, v);
+    }
     ctx.all_styles_mut(|s| {
         let sp = &mut s.spacing;
         if compact {
@@ -863,37 +947,53 @@ impl eframe::App for App {
         // Tick requested via a chord-chart click (applied after the UI borrow).
         let mut seek_tick: Option<u32> = None;
 
-        egui::TopBottomPanel::top("bar").show(ctx, |ui| {
-            ui.add_space(8.0);
-            // One line when it fits; otherwise break between groups, so nothing
-            // is cut in half or pushed off the screen.
-            if screen.x >= 1180.0 {
-                ui.horizontal(|ui| {
-                    self.transport_controls(ui);
-                    ui.separator();
-                    ui.label("Tempo");
-                    self.tempo_controls(ui, current_tick);
-                    ui.separator();
-                    self.master_volume(ui);
+        // Navigation: along the bottom when upright, down the left side otherwise
+        // (height is what a landscape screen lacks).
+        let portrait = screen.y > screen.x;
+        use egui::Margin;
+        if portrait {
+            egui::TopBottomPanel::bottom("nav_bar")
+                .frame(controls::bar_frame(ctx, Margin { left: 8.0, right: 8.0, top: 4.0, bottom: 16.0 }))
+                .show_separator_line(false)
+                .show(ctx, |ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    let size = egui::vec2(ui.available_width() / 4.0, 58.0);
+                    ui.horizontal(|ui| self.destinations(ui, size, true));
                 });
-            } else if screen.x >= 600.0 {
-                ui.horizontal(|ui| self.transport_controls(ui));
-                ui.horizontal(|ui| {
-                    ui.label("Tempo");
-                    self.tempo_controls(ui, current_tick);
-                    ui.separator();
-                    self.master_volume(ui);
+        } else {
+            let (w, h) = if compact { (64.0, 50.0) } else { (92.0, 72.0) };
+            egui::SidePanel::left("nav_rail")
+                .frame(controls::bar_frame(ctx, Margin::symmetric(0.0, 8.0)))
+                .show_separator_line(false)
+                .resizable(false)
+                .exact_width(w)
+                .show(ctx, |ui| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    let size = egui::vec2(w, h);
+                    if controls::destination(ui, size, Icon::Menu, "Morceaux", self.show_library, !compact) {
+                        self.show_library = !self.show_library;
+                    }
+                    ui.add_space(if compact { 4.0 } else { 28.0 });
+                    self.destinations(ui, size, !compact);
                 });
-            } else {
-                ui.horizontal_wrapped(|ui| self.transport_controls(ui));
-                ui.horizontal(|ui| self.tempo_controls(ui, current_tick));
-                ui.horizontal(|ui| self.master_volume(ui));
-            }
+        }
+        egui::TopBottomPanel::top("header")
+            .show_separator_line(false)
+            .show(ctx, |ui| {
+                ui.add_space(6.0);
+                self.header(ui, current_tick, compact, portrait);
+                ui.add_space(4.0);
+            });
+        egui::TopBottomPanel::bottom("transport")
+            .frame(controls::bar_frame(ctx, Margin { left: 14.0, right: 14.0, top: 6.0, bottom: if portrait { 2.0 } else { 14.0 } }))
+            .show_separator_line(false)
+            .show(ctx, |ui| seek_tick = self.transport(ui, current_tick, compact));
 
-            // Everything but the Tempo (transport bar) and Global volume knobs
-            // lives under ⚙: the count-in, the instrument assignment, the
-            // per-track mix and the diagnostics.
-            if self.show_settings {
+        // Settings sheet, just above the transport bar: the count-in, the
+        // instruments, the mix and the diagnostics.
+        if self.show_settings {
+            egui::TopBottomPanel::bottom("settings_sheet").show(ctx, |ui| {
+                ui.add_space(6.0);
                 let mut changed = false;
                 let mut vol_changed = false;
                 let mut reset = false;
@@ -901,9 +1001,9 @@ impl eframe::App for App {
                 // the chart keeps part of the screen.
                 egui::ScrollArea::vertical()
                     .id_salt("settings")
-                    .max_height(screen.y * 0.55)
+                    .max_height(screen.y * 0.5)
                     // Without this the panel opens at its previous (folded) height.
-                    .min_scrolled_height(screen.y * 0.55)
+                    .min_scrolled_height(screen.y * 0.5)
                     .show(ui, |ui| {
                         ui.horizontal_wrapped(|ui| {
                             ui.checkbox(&mut self.count_in, "Décompte")
@@ -974,9 +1074,9 @@ impl eframe::App for App {
                         self.apply_volumes();
                     }
                 }
-            }
-            ui.add_space(4.0);
-        });
+                ui.add_space(4.0);
+            });
+        }
 
         // Right-hand collapsible panel: live chord diagram(s) for the current
         // (and next) chord. Data is gathered up front to avoid borrow clashes.
@@ -993,20 +1093,39 @@ impl eframe::App for App {
                 (cur, next)
             })
         });
-        let mut collapse = false;
-        egui::SidePanel::right("chord_panel")
-            .resizable(true)
-            .default_width(172.0)
-            .width_range(150.0..=480.0)
-            .show_animated(ctx, self.show_chords && self.song.is_some(), |ui| {
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.heading("Accord");
-                    if ui.button("⏵").on_hover_text("Replier le panneau").clicked() {
-                        collapse = true;
+        // Upright screens: diagrams under the chart, side by side, so the chart keeps the
+        // full width. Otherwise: a column on the right.
+        let show_diagrams = self.show_chords && self.song.is_some();
+        if show_diagrams && portrait && !self.show_settings {
+            egui::TopBottomPanel::bottom("chord_panel_portrait").show_separator_line(false).show(ctx, |ui| {
+                ui.add_space(4.0);
+                // Height budget first, the width follows (a diagram is 150 × 214).
+                let w = (screen.y * 0.27 * 150.0 / 214.0).min(ui.available_width() / 2.0 - 12.0);
+                ui.columns(2, |cols| {
+                    let Some((cur, next)) = &panel_chords else {
+                        cols[0].label("Aucun accord.");
+                        return;
+                    };
+                    let diagrams = [("EN COURS", Some(cur)), ("SUIVANT", next.as_ref())];
+                    for ((title, diag), ui) in diagrams.into_iter().zip(cols.iter_mut()) {
+                        let Some((name, root, minor)) = diag else { continue };
+                        ui.vertical_centered(|ui| {
+                            ui.set_max_width(w);
+                            ui.label(RichText::new(title).small().color(Color32::from_gray(140)));
+                            notation::chord_diagram(ui, name, *root, *minor, title == "EN COURS");
+                        });
                     }
                 });
-                ui.separator();
+                ui.add_space(4.0);
+            });
+        }
+        egui::SidePanel::right("chord_panel")
+            .resizable(true)
+            .show_separator_line(false)
+            .default_width(172.0)
+            .width_range(150.0..=480.0)
+            .show_animated(ctx, show_diagrams && !portrait, |ui| {
+                ui.add_space(6.0);
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     match &panel_chords {
                         Some(((cur_name, cur_r, cur_m), next)) => {
@@ -1027,9 +1146,6 @@ impl eframe::App for App {
                     notation::finger_legend(ui);
                 });
             });
-        if collapse {
-            self.show_chords = false;
-        }
 
         // Left collapsible panel: the local (IndexedDB) song library.
         let mut load_lib: Option<(f64, String)> = None;
@@ -1079,6 +1195,12 @@ impl eframe::App for App {
 
                 // Add the currently-loaded song; download the whole library.
                 ui.horizontal_wrapped(|ui| {
+                    if ui.button("📂 Ouvrir un fichier").clicked() {
+                        // Native picker, one step (no Ok modal). Poll for the
+                        // result for a while (the file is read asynchronously).
+                        js_open_file();
+                        self.file_poll_until = ctx.input(|i| i.time) + 120.0;
+                    }
                     let can_add = self.current_bytes.is_some() && self.song.is_some();
                     if ui
                         .add_enabled(can_add, egui::Button::new("💾 Ajouter le morceau courant"))
@@ -1302,110 +1424,10 @@ impl eframe::App for App {
                 ui.separator();
             }
             let Some(song) = &self.song else {
-                ui.label("Ouvrez un fichier Band-in-a-Box pour commencer.");
+                ui.label("Touchez « Morceaux » pour ouvrir un fichier Band-in-a-Box ou MIDI.");
                 return;
             };
 
-            // Header metadata (wrapped, so it never forces extra width — that
-            // would resize the grid below).
-            let header_rect = ui
-                .horizontal_wrapped(|ui| {
-                    // Leave the right end to the beat number.
-                    ui.set_max_width(ui.available_width() - 40.0);
-                    ui.heading(if song.title.is_empty() {
-                        "(sans titre)"
-                    } else {
-                        &song.title
-                    });
-                    ui.add_space(12.0);
-                    ui.label(
-                        RichText::new(format!(
-                            "Ton : {}{}   ·   Tempo : {} BPM   ·   Style : {}",
-                            parser::pitch_class_name(song.key_pc),
-                            if song.key_minor { "m" } else { " majeur" },
-                            song.tempo_bpm,
-                            if song.style.is_empty() { "?" } else { &song.style }
-                        ))
-                        .color(Color32::from_gray(110)),
-                    );
-                })
-                .response
-                .rect;
-
-            let tabs_rect = ui
-                .horizontal(|ui| {
-                    ui.selectable_value(&mut self.view, View::Chart, "🎼 Grille d'accords");
-                    ui.selectable_value(&mut self.view, View::Staff, "𝄞 Partition");
-                    ui.selectable_value(&mut self.view, View::Tab, "🎸 Tablature");
-                    ui.separator();
-                    ui.toggle_value(&mut self.show_chords, "🎸 Diagrammes");
-                })
-                .response
-                .rect;
-
-            // Big metronome beat number on the right, spanning the whole header
-            // block (title line → tabs). Painted on a foreground layer so it
-            // takes no layout space (the grid keeps its width) and nothing
-            // overdraws it. Red on the downbeat. Not over the library window.
-            if !self.show_library {
-                let beats = 4u32;
-                let beat = (current_tick / (TICKS_PER_BAR / beats)) % beats;
-                let col = if !self.playing {
-                    Color32::from_gray(110)
-                } else if beat == 0 {
-                    Color32::from_rgb(228, 55, 55)
-                } else {
-                    ui.visuals().strong_text_color()
-                };
-                let painter = ui.ctx().layer_painter(egui::LayerId::new(
-                    egui::Order::Foreground,
-                    egui::Id::new("beat_counter"),
-                ));
-                let num = format!("{}", beat + 1);
-                if compact || ui.max_rect().width() < 760.0 {
-                    // Narrow: a small number in the top-right corner so it never
-                    // covers the title/tabs.
-                    painter.text(
-                        egui::pos2(ui.max_rect().right() - 10.0, header_rect.top() + 2.0),
-                        egui::Align2::RIGHT_TOP,
-                        num,
-                        egui::FontId::proportional(32.0),
-                        col,
-                    );
-                } else {
-                    // Wide screens: big number spanning the header block.
-                    let (top, bottom) = (header_rect.top(), tabs_rect.bottom());
-                    painter.text(
-                        egui::pos2(ui.max_rect().right() - 28.0, (top + bottom) * 0.5),
-                        egui::Align2::RIGHT_CENTER,
-                        num,
-                        egui::FontId::proportional((bottom - top).clamp(28.0, 110.0)),
-                        col,
-                    );
-                }
-            }
-            ui.separator();
-
-            // Thin playback progress bar over the whole song. Click to seek.
-            {
-                let total = performance_ticks(song);
-                let frac = (current_tick as f32 / total as f32).clamp(0.0, 1.0);
-                // Thin bar, but a touch area tall enough for a finger.
-                let (area, presp) =
-                    ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), egui::Sense::click());
-                let rect = egui::Rect::from_center_size(area.center(), egui::vec2(area.width(), 8.0));
-                let painter = ui.painter();
-                painter.rect_filled(rect, 2.0, Color32::from_gray(55));
-                let mut fill = rect;
-                fill.set_width(rect.width() * frac);
-                painter.rect_filled(fill, 2.0, Color32::from_rgb(60, 120, 230));
-                if presp.clicked() {
-                    if let Some(p) = presp.interact_pointer_pos() {
-                        let f = ((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
-                        seek_tick = Some((f * total as f32) as u32);
-                    }
-                }
-            }
             let follow = self.playing; // auto-scroll only during playback
             let view_h = ui.available_height(); // before the ScrollArea hides it
             egui::ScrollArea::both().show(ui, |ui| match self.view {
