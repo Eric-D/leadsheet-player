@@ -7,6 +7,7 @@ mod app;
 mod audio;
 #[cfg(target_arch = "wasm32")]
 mod cloud;
+mod controls;
 #[cfg(target_arch = "wasm32")]
 mod library;
 #[cfg(target_arch = "wasm32")]
