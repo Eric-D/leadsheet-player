@@ -92,8 +92,10 @@ shot("5-library");
 // Network: the shared space gets through, the rest does not.
 const net = (path) => evaluate(`fetch("https://api.github.com${path}", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"}).then(r => r.text(), () => "blocked")`);
 await until("the shared space is reachable", async () => (await net("/rest/v1/rpc/space_test")).includes("Not Found"), 30);
-const other = await evaluate(`fetch("https://api.github.com/zen").then(r => r.text(), () => "blocked")`);
+const other = await evaluate(`fetch("https://api.github.com/zen").then(r => r.text(), () => "blocked")`).catch(String);
 check("other addresses are blocked", other === "blocked", other);
 
-check("no crash", !adb("logcat", "-d", "-b", "crash").includes(PKG), "see logcat");
+const crash = adb("logcat", "-d", "-b", "crash");
+check("no crash", !crash.includes(PKG));
+if (failed) console.log(crash.slice(-4000), adb("logcat", "-d").split("\n").filter((l) => /chromium|leadsheet/i.test(l)).slice(-40).join("\n"));
 process.exit(failed ? 1 : 0);
