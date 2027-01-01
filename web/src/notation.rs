@@ -513,7 +513,7 @@ fn draw_ledger_lines(painter: &egui::Painter, x: f32, baseline: f32, line_gap: f
 
 // ---- Tablature ------------------------------------------------------------
 
-fn pitch_to_tab(pitch: u8) -> Option<(usize, u8)> {
+pub fn pitch_to_tab(pitch: u8) -> Option<(usize, u8)> {
     // Choose the string giving the smallest non-negative fret (prefers higher
     // strings / lower frets), capped at fret 19.
     let mut best: Option<(usize, u8)> = None;
