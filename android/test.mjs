@@ -89,10 +89,15 @@ await until("songs survive a restart", async () => (await evaluate("window.__sta
 await sleep(2000);
 shot("5-library");
 
-// Network: the shared space gets through, the rest does not.
-const net = (path) => evaluate(`fetch("https://api.github.com${path}", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"}).then(r => r.text(), () => "blocked")`);
-await until("the shared space is reachable", async () => (await net("/rest/v1/rpc/space_test")).includes("Not Found"), 30);
-const other = await evaluate(`fetch("https://api.github.com/zen").then(r => r.text(), () => "blocked")`).catch(String);
+// Network: the calls of the shared space get through (this public test server
+// then answers 404, as it has no such page), the rest does not.
+const SERVER = "https://jsonplaceholder.typicode.com";
+await until("the shared space is reachable", async () => {
+  // Android may close the app when Google services restart on a new emulator.
+  sh(`am start -W -n ${PKG}/.MainActivity`);
+  return (await evaluate(`cloud.pull("${SERVER}", "key", "space").then(String, String)`)) === "HTTP 404";
+}, 90);
+const other = await evaluate(`fetch("${SERVER}/todos/1").then(r => r.text(), () => "blocked")`).catch(String);
 check("other addresses are blocked", other === "blocked", other);
 
 const crash = adb("logcat", "-d", "-b", "crash");
