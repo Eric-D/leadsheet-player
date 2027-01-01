@@ -73,6 +73,8 @@ pub enum Icon {
     Fingers,
     Back,
     More,
+    Expand,
+    Shrink,
 }
 
 fn text_width(ui: &Ui, text: &str, font: &FontId) -> f32 {
@@ -101,6 +103,15 @@ fn draw_icon(ui: &Ui, icon: Icon, c: egui::Pos2, s: f32, col: Color32) {
             p.rect_filled(Rect::from_center_size(c + vec2(-0.75, 0.0) * s, vec2(0.28, 1.7) * s), 0.0, col);
             let pts = [vec2(0.9, -0.85), vec2(0.9, 0.85), vec2(-0.5, 0.0)].map(|v| c + v * s);
             p.add(Shape::convex_polygon(pts.to_vec(), col, Stroke::NONE));
+        }
+        Icon::Expand | Icon::Shrink => {
+            // Four corners, pointing out or in.
+            let (corner, arm) = if matches!(icon, Icon::Expand) { (0.85, -0.55) } else { (0.3, 0.55) };
+            for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                let v = vec2(x, y) * corner;
+                line(v, v + vec2(x * arm, 0.0));
+                line(v, v + vec2(0.0, y * arm));
+            }
         }
         Icon::Back => {
             line(vec2(-0.9, 0.0), vec2(0.9, 0.0));

@@ -38,6 +38,11 @@ extern "C" {
     fn js_is_local() -> bool;
     #[wasm_bindgen(js_namespace = appSettings, js_name = setLocal)]
     fn js_set_local();
+    /// 0: no such button (installed app), 1: off, 2: on.
+    #[wasm_bindgen(js_name = __fullscreenState)]
+    fn js_fullscreen_state() -> u8;
+    #[wasm_bindgen(js_name = __toggleFullscreen)]
+    fn js_toggle_fullscreen();
 }
 
 /// Running inside the Android app (android/), not a browser.
@@ -477,6 +482,13 @@ impl App {
                 const BEATS: u32 = 4;
                 let beat = (current_tick / (TICKS_PER_BAR / BEATS)) % BEATS;
                 controls::beats(ui, if compact { 27.0 } else { 40.0 }, BEATS, beat, self.playing);
+                let full = js_fullscreen_state();
+                if full > 0 && ui.ctx().screen_rect().width() >= 560.0 {
+                    let (icon, tip) = if full == 2 { (Icon::Shrink, "Quitter le plein écran") } else { (Icon::Expand, "Plein écran") };
+                    if controls::icon_button(ui, egui::vec2(h, h), icon, Look::Plain).on_hover_text(tip).clicked() {
+                        js_toggle_fullscreen();
+                    }
+                }
                 let (title, meta) = match &self.song {
                     Some(s) => {
                         let title = if s.title.is_empty() { "(sans titre)" } else { &s.title };

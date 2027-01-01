@@ -434,6 +434,31 @@
       })();
     </script>
     <script>
+      // Full screen for browsers that only open the app in a page (Amazon Kids).
+      // The choice is remembered; a page may only enter full screen on a touch,
+      // so it is applied again at the first one.
+      (function () {
+        var KEY = "fullscreen", root = document.documentElement, on = false;
+        var can = !window.AndroidApp && !!document.fullscreenEnabled && !matchMedia("(display-mode: standalone)").matches;
+        try { on = can && localStorage.getItem(KEY) === "1"; } catch (e) {}
+        function apply() {
+          if (on === !!document.fullscreenElement) return;
+          var p = on ? root.requestFullscreen({ navigationUI: "hide" }) : document.exitFullscreen();
+          if (p) p.catch(function () {}); // refused: the next touch tries again
+        }
+        // 0: not possible or not needed, 1: off, 2: on.
+        window.__fullscreenState = function () { return can ? (on ? 2 : 1) : 0; };
+        window.__toggleFullscreen = function () {
+          on = !on;
+          try { localStorage.setItem(KEY, on ? "1" : "0"); } catch (e) {}
+          apply();
+        };
+        if (!can) return;
+        window.addEventListener("pointerup", function () { if (on) apply(); }, true);
+        document.addEventListener("fullscreenchange", function () { if (!on) apply(); });
+      })();
+    </script>
+    <script>
       // QR scanner: shows the camera over the app, which polls scanFrame() and
       // does the decoding. Nothing is recorded or sent.
       (function () {
