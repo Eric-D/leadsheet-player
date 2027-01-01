@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The page follows the theme: light or dark. -->
+    <style name="App" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/bars</item>
+        <item name="android:statusBarColor">@color/bars</item>
+        <item name="android:navigationBarColor">@color/bars</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+    <color name="bars">#ff1d1f25</color>
+</resources>

@@ -493,7 +493,7 @@ fn draw_ledger_lines(painter: &egui::Painter, x: f32, baseline: f32, line_gap: f
     let step = staff_step(pitch);
     let stroke = Stroke::new(1.0_f32, Color32::from_gray(90));
     let w = line_gap * 0.8;
-    let mut ledger = |s: i32| {
+    let ledger = |s: i32| {
         let y = baseline - (s - bottom_step) as f32 * line_gap / 2.0;
         painter.hline(x - w..=x + w, y, stroke);
     };

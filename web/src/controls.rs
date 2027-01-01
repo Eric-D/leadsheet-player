@@ -310,7 +310,7 @@ pub fn volume(ui: &mut Ui, height: f32, v: &mut f32) -> bool {
     let cone = [vec2(-4.0, -4.0), vec2(3.0, -9.0), vec2(3.0, 9.0), vec2(-4.0, 4.0)].map(|d| c + d);
     p.add(Shape::convex_polygon(cone.to_vec(), col, Stroke::NONE));
     let wave = [vec2(7.0, -5.0), vec2(9.0, 0.0), vec2(7.0, 5.0)].map(|d| c + d);
-    p.add(Shape::line(wave.to_vec(), Stroke::new(2.0, col)));
+    p.add(Shape::line(wave.to_vec(), Stroke::new(2.0_f32, col)));
 
     let (x0, x1) = (area.left() + 38.0, area.right() - 4.0);
     let mut changed = false;

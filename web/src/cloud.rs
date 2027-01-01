@@ -17,6 +17,12 @@ extern "C" {
     fn load() -> String;
     #[wasm_bindgen(js_namespace = cloudCfg)]
     fn save(s: &str);
+    #[wasm_bindgen(js_name = __scanStart)]
+    fn js_scan_start();
+    #[wasm_bindgen(js_name = __scanFrame)]
+    fn js_scan_frame() -> JsValue;
+    #[wasm_bindgen(js_name = __scanStop)]
+    fn js_scan_stop();
 }
 
 #[derive(Clone, Default, PartialEq)]
@@ -83,13 +89,56 @@ pub fn from_fragment(frag: &str) -> Option<Config> {
 }
 
 /// Full share URL (current page, minus any existing fragment, plus `#c=...`).
+/// The Android app has no address of its own: it gives the public site.
 pub fn share_url(c: &Config) -> String {
     let loc = web_sys::window().map(|w| w.location());
     let base = loc
         .and_then(|l| l.href().ok())
         .unwrap_or_default();
-    let base = base.split('#').next().unwrap_or("").to_string();
+    let base = if crate::app::in_android_app() {
+        "https://eric-d.github.io/leadsheet-player/"
+    } else {
+        base.split('#').next().unwrap_or("")
+    };
     format!("{base}#c={}", to_fragment(c))
+}
+
+/// Camera QR scanner (see index.html).
+pub enum Scan {
+    Searching,
+    /// Closed by the user.
+    Closed,
+    Found(Config),
+}
+
+pub fn scan_start() {
+    js_scan_start();
+}
+
+/// Look for a share code in the current camera image; closes the camera once found.
+pub fn scan_poll() -> Scan {
+    let frame = js_scan_frame();
+    if frame.is_null() {
+        return Scan::Closed;
+    }
+    let get = |k: &str| js_sys::Reflect::get(&frame, &JsValue::from_str(k)).unwrap_or(JsValue::NULL);
+    let (w, h) = (get("w").as_f64().unwrap_or(0.0) as usize, get("h").as_f64().unwrap_or(0.0) as usize);
+    if w == 0 || h == 0 {
+        return Scan::Searching;
+    }
+    let luma = js_sys::Uint8Array::new(&get("luma")).to_vec();
+    let mut img = rqrr::PreparedImage::prepare_from_greyscale(w, h, |x, y| luma[y * w + x]);
+    let found = img.detect_grids().iter().find_map(|g| {
+        let (_, text) = g.decode().ok()?;
+        from_fragment(text.split_once("#c=")?.1)
+    });
+    match found {
+        Some(c) => {
+            js_scan_stop();
+            Scan::Found(c)
+        }
+        None => Scan::Searching,
+    }
 }
 
 /// If the page was opened with a `#c=<config>` fragment, return it.
@@ -170,7 +219,7 @@ pub fn random_key() -> String {
 
 /// Draw a QR code of `data` into the UI (pure Rust, no JS).
 pub fn draw_qr(ui: &mut egui::Ui, data: &str, size: f32) {
-    let Ok(code) = qrcode::QrCode::new(data.as_bytes()) else {
+    let Ok(code) = qrcode::QrCode::with_error_correction_level(data.as_bytes(), qrcode::EcLevel::L) else {
         ui.label("QR indisponible (donnée trop longue).");
         return;
     };

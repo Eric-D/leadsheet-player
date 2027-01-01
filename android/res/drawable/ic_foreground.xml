@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Same drawing as web/icon.svg. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="640" android:viewportHeight="640">
+    <group android:translateX="64" android:translateY="64">
+    <path android:pathData="M170,120V400" android:strokeColor="#c43c32" android:strokeWidth="20" android:strokeLineCap="round" />
+    <path android:pathData="M256,120V400" android:strokeColor="#c43c32" android:strokeWidth="20" android:strokeLineCap="round" />
+    <path android:pathData="M342,120V400" android:strokeColor="#c43c32" android:strokeWidth="20" android:strokeLineCap="round" />
+    <path android:pathData="M120,190H392" android:strokeColor="#ececd6" android:strokeWidth="10" android:strokeLineCap="round" />
+    <path android:pathData="M120,270H392" android:strokeColor="#ececd6" android:strokeWidth="10" android:strokeLineCap="round" />
+    <path android:pathData="M120,350H392" android:strokeColor="#ececd6" android:strokeWidth="10" android:strokeLineCap="round" />
+    <path android:pathData="M230,190a26,26 0,1 0,52 0a26,26 0,1 0,-52 0" android:fillColor="#c43c32" />
+    <path android:pathData="M144,270a26,26 0,1 0,52 0a26,26 0,1 0,-52 0" android:fillColor="#2e7fd0" />
+    <path android:pathData="M316,350a26,26 0,1 0,52 0a26,26 0,1 0,-52 0" android:fillColor="#2d9a46" />
+    </group>
+</vector>
