@@ -60,6 +60,7 @@
         var playing = false, userSong = false, updateReady = false, lock = null;
 
         function wake() {
+          if (window.AndroidApp) { AndroidApp.setPlaying(playing); return; }
           if (!("wakeLock" in navigator)) return;
           if (!playing) {
             if (lock) { lock.release().catch(function () {}); lock = null; }
@@ -91,7 +92,8 @@
     <script>
       // Register the service worker (offline / installable PWA) and apply an
       // update when one takes over.
-      if ("serviceWorker" in navigator) {
+      // Not in the Android app, whose files are all in the APK.
+      if ("serviceWorker" in navigator && !window.AndroidApp) {
         window.addEventListener("load", function () {
           navigator.serviceWorker.register("./service-worker.js").then(function (reg) {
             // A controller change after one already existed = an update landed.
@@ -128,6 +130,9 @@
         window.appSettings = {
           load: function () { try { return localStorage.getItem(key) || ""; } catch (e) { return ""; } },
           save: function (s) { try { localStorage.setItem(key, s); } catch (e) {} },
+          // Set once « Mode local » was chosen on the Android app's first screen.
+          isLocal: function () { try { return !!localStorage.getItem(key + "-local"); } catch (e) { return false; } },
+          setLocal: function () { try { localStorage.setItem(key + "-local", "1"); } catch (e) {} },
         };
       })();
     </script>
@@ -163,10 +168,19 @@
             r.onsuccess = () => res(r.result ? r.result.bytes : new Uint8Array());
             r.onerror = () => rej(r.error);
           })),
+          // The same file again (same name, same content) is not stored twice.
           save: (name, bytes, title, key, tempo, style) => store("readwrite").then(s => new Promise((res, rej) => {
-            const r = s.add({ name, bytes, title, key, tempo, style, createdAt: Date.now() });
-            r.onsuccess = () => res(r.result);
-            r.onerror = () => rej(r.error);
+            const same = (b) => { b = new Uint8Array(b); return b.length === bytes.length && b.every((x, i) => x === bytes[i]); };
+            const c = s.openCursor();
+            c.onsuccess = () => {
+              const cur = c.result;
+              if (cur && cur.value.name === name && same(cur.value.bytes)) { res(cur.value.id); return; }
+              if (cur) { cur.continue(); return; }
+              const r = s.add({ name, bytes, title, key, tempo, style, createdAt: Date.now() });
+              r.onsuccess = () => res(r.result);
+              r.onerror = () => rej(r.error);
+            };
+            c.onerror = () => rej(c.error);
           })),
           remove: (id) => store("readwrite").then(s => new Promise((res, rej) => {
             const r = s.delete(id);
@@ -190,6 +204,7 @@
       // (within the tap's transient activation) — no extra "Ok" modal like rfd.
       // The picked file lands in window.__pickedFile; the app polls it.
       window.__openFile = function () {
+        if (window.AndroidApp) { AndroidApp.openFiles(); return; }
         var input = document.createElement("input");
         input.type = "file";
         input.onchange = function () {
@@ -223,7 +238,38 @@
         } catch (e) {}
       };
       window.__audioCapJson = function () { return JSON.stringify(window.__audioCap || {}); };
+      // Android app (android/): songs opened, shared or picked there arrive as if
+      // they were dropped on the page, which adds them to the library.
+      if (window.AndroidApp) {
+        window.__takeSongs = function () {
+          if (!window.__appReady) return;
+          var dt = new DataTransfer(), s;
+          while ((s = AndroidApp.nextSong())) {
+            var f = JSON.parse(s), bin = atob(f.b64), u = new Uint8Array(bin.length);
+            for (var i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+            dt.items.add(new File([u], f.name));
+          }
+          if (!dt.files.length) return;
+          document.getElementById("the_canvas_id").dispatchEvent(
+            new DragEvent("drop", { dataTransfer: dt, bubbles: true, cancelable: true }));
+        };
+        // The app is up once it reports its state; the library list follows.
+        var report = window.__setAppState;
+        window.__setAppState = function (p, s) {
+          report(p, s);
+          if (window.__appReady === undefined) {
+            window.__appReady = false;
+            setTimeout(function () { window.__appReady = true; window.__takeSongs(); }, 500);
+          }
+        };
+      }
       function doDownload(blob, name) {
+        if (window.AndroidApp) {
+          var rd = new FileReader();
+          rd.onload = function () { AndroidApp.saveFile(name, blob.type, rd.result.split(",")[1] || ""); };
+          rd.readAsDataURL(blob);
+          return;
+        }
         var url = URL.createObjectURL(blob);
         var a = document.createElement("a");
         a.href = url;
@@ -375,6 +421,63 @@
         window.cloudCfg = {
           load: function () { return localStorage.getItem(window.__CFGKEY) || ""; },
           save: function (s) { try { localStorage.setItem(window.__CFGKEY, s); } catch (e) {} },
+        };
+      })();
+    </script>
+    <script>
+      // QR scanner: shows the camera over the app, which polls scanFrame() and
+      // does the decoding. Nothing is recorded or sent.
+      (function () {
+        var box = null, video = null, stream = null, last = 0, small = true, canvas = document.createElement("canvas");
+        function stop() {
+          if (stream) stream.getTracks().forEach(function (t) { t.stop(); });
+          if (box) box.remove();
+          box = video = stream = null;
+        }
+        window.__scanStart = function () {
+          stop();
+          var mine = box = document.createElement("div");
+          box.style.cssText = "position:fixed; inset:0; z-index:9998; background:#000; color:#fff; font:18px system-ui,sans-serif; display:flex; flex-direction:column; align-items:center; gap:16px; padding:20px; box-sizing:border-box;";
+          var text = document.createElement("div");
+          text.textContent = "Visez le QR code de partage";
+          video = document.createElement("video");
+          video.playsInline = video.muted = true;
+          video.style.cssText = "flex:1; min-height:0; max-width:100%; border-radius:16px;";
+          var cancel = document.createElement("button");
+          cancel.textContent = "Annuler";
+          cancel.style.cssText = "font:inherit; padding:14px 32px; border:0; border-radius:28px; background:#adc6ff; color:#102f60;";
+          cancel.onclick = stop;
+          box.append(text, video, cancel);
+          document.body.appendChild(box);
+          var media = navigator.mediaDevices;
+          (media ? media.getUserMedia({ video: { facingMode: "environment", width: { ideal: 1280 }, height: { ideal: 720 } } }) : Promise.reject())
+            .then(function (s) {
+              if (box !== mine) { s.getTracks().forEach(function (t) { t.stop(); }); return; } // cancelled meanwhile
+              stream = s;
+              video.srcObject = s;
+              return video.play();
+            })
+            .catch(function () {
+              if (box === mine) text.textContent = "Caméra indisponible. Autorisez-la dans les paramètres de l'appareil, puis recommencez.";
+            });
+        };
+        window.__scanStop = stop;
+        // null once closed, else {w, h, luma}; w = 0 when there is nothing new to read.
+        window.__scanFrame = function () {
+          if (!box) return null;
+          var now = performance.now(), none = { w: 0, h: 0, luma: new Uint8Array() };
+          if (!stream || !video.videoWidth || now - last < 180) return none;
+          last = now;
+          // The middle of the image, unscaled as the code is dense; every other
+          // time reduced, which reads some images the full size does not.
+          var k = (small = !small) ? 0.7 : 1;
+          var vw = Math.round(video.videoWidth * k), vh = Math.round(video.videoHeight * k);
+          var w = canvas.width = Math.min(vw, 960), h = canvas.height = Math.min(vh, 960);
+          var g = canvas.getContext("2d", { willReadFrequently: true });
+          g.drawImage(video, (w - vw) >> 1, (h - vh) >> 1, vw, vh);
+          var px = g.getImageData(0, 0, w, h).data, luma = new Uint8Array(w * h);
+          for (var i = 0, j = 0; i < luma.length; i++, j += 4) luma[i] = (px[j] * 77 + px[j + 1] * 150 + px[j + 2] * 29) >> 8;
+          return { w: w, h: h, luma: luma };
         };
       })();
     </script>
