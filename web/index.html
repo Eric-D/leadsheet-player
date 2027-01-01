@@ -28,9 +28,18 @@
     </div>
     <script>
       window.addEventListener("DOMContentLoaded", () => {
-        const obs = new MutationObserver(() => {});
-        // Hide the loading text once the canvas has been painted.
-        setTimeout(() => { const l = document.getElementById("loading"); if (l) l.remove(); }, 1500);
+        // Hide the loading text once the app runs.
+        // An engine too old to run the app never reports in: say so.
+        const l = document.getElementById("loading"), t0 = Date.now();
+        const wait = setInterval(() => {
+          if (window.__started) { l.remove(); clearInterval(wait); }
+          else if (Date.now() - t0 > 20000) {
+            l.style.padding = "24px";
+            l.textContent = window.AndroidApp
+              ? "Le chargement est anormalement long. S'il n'aboutit pas, mettez à jour « Android System WebView » et Chrome dans le Play Store."
+              : "Le chargement est anormalement long. S'il n'aboutit pas, mettez à jour votre navigateur.";
+          }
+        }, 300);
       });
     </script>
     <script>
@@ -85,7 +94,7 @@
           if (userSong) banner.style.display = "block";
           else location.reload();
         }
-        window.__setAppState = function (p, s) { playing = p; userSong = s; wake(); update(); };
+        window.__setAppState = function (p, s) { window.__started = true; playing = p; userSong = s; wake(); update(); };
         window.__updateReady = function () { updateReady = true; update(); };
       })();
     </script>

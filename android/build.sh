@@ -2,6 +2,7 @@
 # Build the Android app: the web app bundled in an APK. Only the shared space
 # uses the network.
 #   android/build.sh [output.apk]
+# DEBUG=1 makes a build that android/test.mjs can drive; not for real use.
 # Needs the Android SDK (platform + build-tools), a JDK, trunk. No Gradle.
 # Signing key: LEADSHEET_KEYSTORE, and its password in the file "<keystore>.pass".
 # It is created on first use. KEEP IT: Android refuses an update signed by
@@ -27,7 +28,7 @@ mkdir -p "$W/assets" "$W/classes" "$W/dex" "$(dirname "$OUT")"
 rm -f "$W/assets/www/service-worker.js" "$W/assets/www/manifest.json"
 
 "$TOOLS/aapt2" compile --dir android/res -o "$W/res.zip"
-"$TOOLS/aapt2" link -o "$W/app.apk" -I "$JAR" --manifest android/AndroidManifest.xml \
+"$TOOLS/aapt2" link ${DEBUG:+--debug-mode} -o "$W/app.apk" -I "$JAR" --manifest android/AndroidManifest.xml \
   --min-sdk-version 26 --target-sdk-version 34 \
   --version-code "$CODE" --version-name "$VERSION" -A "$W/assets" "$W/res.zip"
 javac --release 17 -Xlint:-options -cp "$JAR" -d "$W/classes" $(find android/src -name '*.java')
