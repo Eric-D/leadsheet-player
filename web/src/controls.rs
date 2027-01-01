@@ -71,6 +71,8 @@ pub enum Icon {
     Staff,
     Tab,
     Fingers,
+    Back,
+    More,
 }
 
 fn text_width(ui: &Ui, text: &str, font: &FontId) -> f32 {
@@ -99,6 +101,16 @@ fn draw_icon(ui: &Ui, icon: Icon, c: egui::Pos2, s: f32, col: Color32) {
             p.rect_filled(Rect::from_center_size(c + vec2(-0.75, 0.0) * s, vec2(0.28, 1.7) * s), 0.0, col);
             let pts = [vec2(0.9, -0.85), vec2(0.9, 0.85), vec2(-0.5, 0.0)].map(|v| c + v * s);
             p.add(Shape::convex_polygon(pts.to_vec(), col, Stroke::NONE));
+        }
+        Icon::Back => {
+            line(vec2(-0.9, 0.0), vec2(0.9, 0.0));
+            line(vec2(-0.9, 0.0), vec2(-0.1, -0.8));
+            line(vec2(-0.9, 0.0), vec2(-0.1, 0.8));
+        }
+        Icon::More => {
+            for y in [-0.7, 0.0, 0.7] {
+                p.circle_filled(c + vec2(0.0, y) * s, s * 0.2, col);
+            }
         }
         Icon::Minus => {
             line(vec2(-0.75, 0.0), vec2(0.75, 0.0));
@@ -316,4 +328,36 @@ pub fn volume(ui: &mut Ui, height: f32, v: &mut f32) -> bool {
         resp.show_tooltip_text(if db <= FLOOR { "muet".to_owned() } else { format!("{db:+.0} dB") });
     }
     changed
+}
+
+/// Labelled button: filled when it is the main action of the screen.
+pub fn text_button(ui: &mut Ui, height: f32, text: &str, primary: bool) -> Response {
+    let c = palette(ui.ctx());
+    let (bg, fg) = if primary { (c.primary, c.on_primary) } else { (c.tonal, c.text) };
+    let label = egui::RichText::new(text).color(fg).size(15.0);
+    ui.add(egui::Button::new(label).fill(bg).rounding(height / 2.0).min_size(vec2(0.0, height)))
+}
+
+/// Song of the library: the whole row opens it. `right` is kept free for the
+/// caller's own button. Returns the row and whether it was tapped.
+pub fn song_row(ui: &mut Ui, title: &str, meta: &str, current: bool, right: f32) -> (Rect, bool) {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 64.0), Sense::click());
+    let c = palette(ui.ctx());
+    let bg = if current {
+        c.container
+    } else if resp.hovered() {
+        c.tonal
+    } else {
+        c.bar
+    };
+    ui.painter().rect_filled(rect, 14.0, bg);
+    let (fg, sub) = if current { (c.on_container, c.on_container) } else { (c.text, c.muted) };
+    let w = rect.width() - 32.0 - right;
+    for (text, size, y, col) in [(title, 18.0, 11.0, fg), (meta, 13.0, 37.0, sub)] {
+        let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), FontId::proportional(size), col);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(w.max(0.0));
+        let g = ui.painter().layout_job(job);
+        ui.painter().galley(rect.min + vec2(16.0, y), g, col);
+    }
+    (rect, resp.clicked())
 }

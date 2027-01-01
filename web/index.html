@@ -122,6 +122,14 @@
       window.__DEV = location.pathname.indexOf("/dev/") !== -1;
       window.__DB = window.__DEV ? "biab-dev" : "biab";
       window.__CFGKEY = window.__DEV ? "cloudCfg-dev" : "cloudCfg";
+      // Player settings (volumes, instruments, view…), as an opaque string.
+      (function () {
+        var key = window.__DEV ? "settings-dev" : "settings";
+        window.appSettings = {
+          load: function () { try { return localStorage.getItem(key) || ""; } catch (e) { return ""; } },
+          save: function (s) { try { localStorage.setItem(key, s); } catch (e) {} },
+        };
+      })();
     </script>
     <script>
       // Local song library backed by IndexedDB — no server, fully offline.
