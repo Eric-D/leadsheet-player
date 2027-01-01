@@ -75,6 +75,7 @@ pub enum Icon {
     More,
     Expand,
     Shrink,
+    Game,
 }
 
 fn text_width(ui: &Ui, text: &str, font: &FontId) -> f32 {
@@ -103,6 +104,13 @@ fn draw_icon(ui: &Ui, icon: Icon, c: egui::Pos2, s: f32, col: Color32) {
             p.rect_filled(Rect::from_center_size(c + vec2(-0.75, 0.0) * s, vec2(0.28, 1.7) * s), 0.0, col);
             let pts = [vec2(0.9, -0.85), vec2(0.9, 0.85), vec2(-0.5, 0.0)].map(|v| c + v * s);
             p.add(Shape::convex_polygon(pts.to_vec(), col, Stroke::NONE));
+        }
+        Icon::Game => {
+            // Notes coming to the line.
+            line(vec2(-0.75, -0.95), vec2(-0.75, 0.95));
+            for (x, y) in [(-0.1, -0.6), (0.75, 0.0), (0.2, 0.6)] {
+                p.circle_filled(c + vec2(x, y) * s, s * 0.27, col);
+            }
         }
         Icon::Expand | Icon::Shrink => {
             // Four corners, pointing out or in.
