@@ -286,146 +286,229 @@ fn staff_step(pitch: u8) -> i32 {
     oct * 7 + DEG[pc]
 }
 
-/// Treble-clef melody staff. Notes are spaced by time; barlines every 4 beats.
-pub fn staff(ui: &mut Ui, song: &Song, current_tick: u32, follow: bool) {
-    if song.melody.is_empty() {
-        ui.label("Pas de mélodie dans ce fichier.");
-        return;
-    }
-    let line_gap = 9.0f32; // distance between staff lines
-    let half = line_gap / 2.0;
-    let bottom_step = staff_step(64); // E4 bottom line
-    let px_per_tick = 0.18f32;
-    let total_ticks = song
-        .melody
-        .iter()
-        .map(|n| n.tick + n.dur)
-        .max()
-        .unwrap_or(0)
-        .max(TICKS_PER_BAR);
+/// The melody laid out in rows of a few bars, like a printed score: shared by
+/// the staff and the tablature. Rows share the width; the page scrolls down.
+struct Systems {
+    painter: egui::Painter,
+    origin: Pos2,
+    width: f32,
+    row_h: f32,
+    per_row: u32,
+    bars: u32,
+    left: f32,
+    bar_w: f32,
+    clicked: Option<u32>,
+}
 
-    let left_pad = 46.0f32;
-    let width = left_pad + total_ticks as f32 * px_per_tick + 40.0;
-    let mid_y = 90.0f32;
-    let height = 180.0f32;
-    let (resp, painter) = ui.allocate_painter(Vec2::new(width, height), Sense::hover());
-    let o = resp.rect.min;
-    painter.rect_filled(resp.rect, 0.0, PAPER);
+const CHORD_BAND: f32 = 34.0; // chord names above each row
+const ROW_GAP: f32 = 8.0;
 
-    // Only tessellate what's inside the viewport: the staff scrolls sideways and
-    // a song is hundreds of notes — drawing the off-screen ones every frame is
-    // what saturated the render loop.
-    let clip = painter.clip_rect();
-    let x_visible = |x: f32| x >= clip.min.x - 12.0 && x <= clip.max.x + 12.0;
-
-    let baseline = o.y + mid_y + 2.0 * line_gap; // y of bottom line (E4)
-    let x_of = |tick: u32| o.x + left_pad + tick as f32 * px_per_tick;
-    let y_of = |pitch: u8| baseline - (staff_step(pitch) - bottom_step) as f32 * half;
-
-    // Five staff lines.
-    let staff_stroke = Stroke::new(1.0, Color32::from_gray(90));
-    for i in 0..5 {
-        let y = baseline - i as f32 * line_gap;
-        painter.hline(o.x + 8.0..=o.x + width - 8.0, y, staff_stroke);
-    }
-    // A simple "treble" marker.
-    painter.text(
-        Pos2::new(o.x + 12.0, baseline - 2.0 * line_gap),
-        Align2::LEFT_CENTER,
-        "𝄞",
-        FontId::proportional(34.0),
-        INK,
-    );
-
-    // Barlines.
-    let bars = (total_ticks + TICKS_PER_BAR - 1) / TICKS_PER_BAR;
-    for b in 0..=bars {
-        let x = x_of(b * TICKS_PER_BAR);
-        if !x_visible(x) {
-            continue;
+impl Systems {
+    /// `body_h`: height of a row without its chord names. `left`: room for the clef.
+    fn new(ui: &mut Ui, song: &Song, body_h: f32, left: f32) -> Self {
+        let end = song.melody.iter().map(|n| n.tick + n.dur).max().unwrap_or(0).max(1);
+        let bars = end.div_ceil(TICKS_PER_BAR);
+        let width = ui.available_width();
+        let per_row = if width < 560.0 { 2 } else { 4 };
+        let row_h = CHORD_BAND + body_h + ROW_GAP;
+        let size = Vec2::new(width, bars.div_ceil(per_row) as f32 * row_h);
+        let (resp, painter) = ui.allocate_painter(size, Sense::click());
+        let mut sys = Self {
+            painter,
+            origin: resp.rect.min,
+            width,
+            row_h,
+            per_row,
+            bars,
+            left,
+            bar_w: (width - left - 10.0) / per_row as f32,
+            clicked: None,
+        };
+        if resp.clicked() {
+            sys.clicked = resp.interact_pointer_pos().and_then(|p| sys.tick_at(p));
         }
-        painter.vline(
-            x,
-            baseline - 4.0 * line_gap..=baseline,
-            Stroke::new(1.0, Color32::from_gray(120)),
-        );
+        sys
     }
 
-    // Notes.
-    for n in &song.melody {
-        let x = x_of(n.tick);
-        if !x_visible(x) {
-            continue;
-        }
-        let y = y_of(n.pitch);
-        let playing = current_tick >= n.tick && current_tick < n.tick + n.dur;
-        let col = if playing { ACCENT } else { INK };
+    /// Start of the beat under a point.
+    fn tick_at(&self, p: Pos2) -> Option<u32> {
+        let row = ((p.y - self.origin.y) / self.row_h).max(0.0) as u32;
+        let x = ((p.x - self.origin.x - self.left) / self.bar_w).clamp(0.0, self.per_row as f32 - 0.001);
+        let bar = row * self.per_row + x as u32;
+        let beat = (x.fract() * 4.0) as u32;
+        (bar < self.bars).then_some(bar * TICKS_PER_BAR + beat * (TICKS_PER_BAR / 4))
+    }
 
-        draw_ledger_lines(&painter, x, y, baseline, line_gap, half, n.pitch, bottom_step);
+    fn row_rect(&self, row: u32) -> Rect {
+        let y = self.origin.y + row as f32 * self.row_h;
+        Rect::from_min_size(Pos2::new(self.origin.x, y), Vec2::new(self.width, self.row_h - ROW_GAP))
+    }
 
-        // Note head.
-        painter.circle_filled(Pos2::new(x, y), 3.6, col);
-        // Stem.
-        let stem_up = staff_step(n.pitch) < bottom_step + 4;
-        let sy = if stem_up { y - line_gap * 2.6 } else { y + line_gap * 2.6 };
-        painter.line_segment(
-            [Pos2::new(x + if stem_up { 3.3 } else { -3.3 }, y), Pos2::new(x + if stem_up { 3.3 } else { -3.3 }, sy)],
-            Stroke::new(1.3, col),
-        );
-        // Accidental.
-        if ACC[(n.pitch % 12) as usize] {
-            painter.text(
-                Pos2::new(x - 6.0, y),
-                Align2::RIGHT_CENTER,
-                "♯",
-                FontId::proportional(12.0),
-                col,
-            );
+    fn row_visible(&self, row: u32) -> bool {
+        let (r, clip) = (self.row_rect(row), self.painter.clip_rect());
+        r.max.y >= clip.min.y && r.min.y <= clip.max.y
+    }
+
+    /// Top of the notation itself, under the chord names.
+    fn body_top(&self, row: u32) -> f32 {
+        self.row_rect(row).min.y + CHORD_BAND
+    }
+
+    fn row_of(&self, tick: u32) -> u32 {
+        tick / TICKS_PER_BAR / self.per_row
+    }
+
+    fn bar_x(&self, col: u32) -> f32 {
+        self.origin.x + self.left + col as f32 * self.bar_w
+    }
+
+    /// Notes keep clear of the bar line on their left.
+    fn x_of(&self, tick: u32) -> f32 {
+        let col = tick / TICKS_PER_BAR % self.per_row;
+        let frac = (tick % TICKS_PER_BAR) as f32 / TICKS_PER_BAR as f32;
+        self.bar_x(col) + 16.0 + frac * (self.bar_w - 20.0)
+    }
+
+    /// Paper, bar being played, horizontal lines, bar lines, numbers and chords.
+    fn background(&self, song: &Song, form_bar: &dyn Fn(u16) -> u16, current_tick: u32, lines: std::ops::Range<u32>, top: f32, gap: f32) {
+        let now = current_tick / TICKS_PER_BAR;
+        for row in 0..self.bars.div_ceil(self.per_row) {
+            if !self.row_visible(row) {
+                continue;
+            }
+            let card = self.row_rect(row);
+            self.painter.rect_filled(card, 6.0, PAPER);
+            let y_of = |i: u32| self.body_top(row) + top + i as f32 * gap;
+            let (y0, y1) = (y_of(lines.start), y_of(lines.end - 1));
+            let used = self.per_row.min(self.bars - row * self.per_row);
+            if now / self.per_row == row {
+                let x = self.bar_x(now % self.per_row);
+                let r = Rect::from_min_max(Pos2::new(x, card.min.y), Pos2::new(x + self.bar_w, card.max.y));
+                self.painter.rect_filled(r, 6.0, NOW);
+            }
+            let right = self.bar_x(used);
+            let stroke = Stroke::new(1.0_f32, Color32::from_gray(100));
+            for i in lines.clone() {
+                self.painter.hline(self.origin.x + 8.0..=right, y_of(i), stroke);
+            }
+            for col in 0..used {
+                let x = self.bar_x(col);
+                let bar = row * self.per_row + col;
+                self.painter.vline(self.bar_x(col + 1), y0..=y1, stroke);
+                if col == 0 {
+                    self.painter.vline(x, y0..=y1, stroke);
+                }
+                let chart_bar = form_bar(bar as u16);
+                self.painter.text(
+                    Pos2::new(x + 4.0, card.min.y + 3.0),
+                    Align2::LEFT_TOP,
+                    chart_bar.to_string(),
+                    FontId::proportional(11.0),
+                    Color32::from_rgb(150, 90, 150),
+                );
+                for (i, c) in song.chords.iter().enumerate().filter(|(_, c)| c.bar == chart_bar) {
+                    // Shrink when the next chord of the bar is close.
+                    let next = song.chords.get(i + 1).filter(|n| n.bar == c.bar && n.beat > c.beat);
+                    let beats = next.map_or(4, |n| n.beat) - c.beat;
+                    let room = beats as f32 / 4.0 * (self.bar_w - 20.0) - 4.0;
+                    let w = self.painter.layout_no_wrap(c.text.clone(), FontId::proportional(22.0), INK).size().x;
+                    self.painter.text(
+                        Pos2::new(x + 22.0 + c.beat as f32 / 4.0 * (self.bar_w - 26.0), card.min.y + 19.0),
+                        Align2::LEFT_CENTER,
+                        &c.text,
+                        FontId::proportional((22.0 * (room / w.max(1.0)).min(1.0)).floor().max(10.0)),
+                        INK,
+                    );
+                }
+            }
         }
     }
 
-    // Playback cursor.
-    if current_tick > 0 && current_tick < total_ticks {
-        let x = x_of(current_tick);
-        painter.vline(
-            x,
-            o.y + mid_y - 6.0..=baseline + 12.0,
-            Stroke::new(1.5, ACCENT),
-        );
+    /// Playback line, and the page following it.
+    fn cursor(&self, ui: &Ui, current_tick: u32, follow: bool) {
+        if current_tick == 0 || current_tick / TICKS_PER_BAR >= self.bars {
+            return;
+        }
+        let row = self.row_of(current_tick);
+        let card = self.row_rect(row);
+        self.painter.vline(self.x_of(current_tick), card.min.y + CHORD_BAND..=card.max.y - 4.0, Stroke::new(2.0_f32, ACCENT));
         if follow {
-            follow_into_view(ui, Rect::from_min_max(Pos2::new(x, o.y), Pos2::new(x + 1.0, o.y + height)), true);
+            follow_into_view(ui, card, false);
         }
     }
 }
 
-fn draw_ledger_lines(
-    painter: &egui::Painter,
-    x: f32,
-    _y: f32,
-    baseline: f32,
-    line_gap: f32,
-    half: f32,
-    pitch: u8,
-    bottom_step: i32,
-) {
+/// Treble-clef melody staff, notes spaced by time. `form_bar` maps a played bar
+/// (0-based) to its bar in the chart. Returns the tick that was tapped.
+pub fn staff(ui: &mut Ui, song: &Song, form_bar: &dyn Fn(u16) -> u16, current_tick: u32, follow: bool) -> Option<u32> {
+    if song.melody.is_empty() {
+        ui.label("Pas de mélodie dans ce fichier.");
+        return None;
+    }
+    let gap = if ui.available_width() < 560.0 { 11.0f32 } else { 14.0 }; // between staff lines
+    let half = gap / 2.0;
+    let bottom_step = staff_step(64); // E4 bottom line
+    // Room above and below for the highest and lowest notes of the song.
+    let steps = || song.melody.iter().map(|n| staff_step(n.pitch) - bottom_step);
+    let above = (steps().max().unwrap_or(0) - 8).max(2) as f32 * half + 8.0;
+    let below = (-steps().min().unwrap_or(0)).max(2) as f32 * half + 12.0;
+    let sys = Systems::new(ui, song, above + 4.0 * gap + below, gap * 3.4);
+    sys.background(song, form_bar, current_tick, 0..5, above, gap);
+
+    let p = &sys.painter;
+    let baseline_of = |row: u32| sys.body_top(row) + above + 4.0 * gap;
+    for row in (0..sys.bars.div_ceil(sys.per_row)).filter(|&r| sys.row_visible(r)) {
+        p.text(
+            Pos2::new(sys.origin.x + 10.0, baseline_of(row) - 2.0 * gap),
+            Align2::LEFT_CENTER,
+            "𝄞",
+            FontId::proportional(gap * 3.8),
+            INK,
+        );
+    }
+    for n in &song.melody {
+        let row = sys.row_of(n.tick);
+        if !sys.row_visible(row) {
+            continue;
+        }
+        let (x, baseline) = (sys.x_of(n.tick), baseline_of(row));
+        let step = staff_step(n.pitch) - bottom_step;
+        let y = baseline - step as f32 * half;
+        let playing = current_tick >= n.tick && current_tick < n.tick + n.dur;
+        let col = if playing { ACCENT } else { INK };
+        draw_ledger_lines(p, x, baseline, gap, n.pitch, bottom_step);
+        let r = gap * 0.43;
+        p.circle_filled(Pos2::new(x, y), r, col);
+        let (dx, dy) = if step < 4 { (r * 0.9, -gap * 2.8) } else { (-r * 0.9, gap * 2.8) };
+        p.line_segment([Pos2::new(x + dx, y), Pos2::new(x + dx, y + dy)], Stroke::new(1.6_f32, col));
+        if ACC[(n.pitch % 12) as usize] {
+            p.text(Pos2::new(x - r - 2.0, y), Align2::RIGHT_CENTER, "♯", FontId::proportional(gap * 1.4), col);
+        }
+    }
+    sys.cursor(ui, current_tick, follow);
+    sys.clicked
+}
+
+fn draw_ledger_lines(painter: &egui::Painter, x: f32, baseline: f32, line_gap: f32, pitch: u8, bottom_step: i32) {
     let step = staff_step(pitch);
-    let stroke = Stroke::new(1.0, Color32::from_gray(90));
+    let stroke = Stroke::new(1.0_f32, Color32::from_gray(90));
+    let w = line_gap * 0.8;
+    let mut ledger = |s: i32| {
+        let y = baseline - (s - bottom_step) as f32 * line_gap / 2.0;
+        painter.hline(x - w..=x + w, y, stroke);
+    };
     // Below the staff (steps below E4).
     let mut s = bottom_step - 2;
     while s >= step {
-        let y = baseline - (s - bottom_step) as f32 * half;
-        painter.hline(x - 7.0..=x + 7.0, y, stroke);
+        ledger(s);
         s -= 2;
     }
     // Above the staff (steps above F5 = bottom_step + 8).
-    let top = bottom_step + 8;
-    let mut s2 = top + 2;
-    while s2 <= step {
-        let y = baseline - (s2 - bottom_step) as f32 * half;
-        painter.hline(x - 7.0..=x + 7.0, y, stroke);
-        s2 += 2;
+    let mut s = bottom_step + 10;
+    while s <= step {
+        ledger(s);
+        s += 2;
     }
-    let _ = line_gap;
 }
 
 // ---- Tablature ------------------------------------------------------------
@@ -449,96 +532,44 @@ fn pitch_to_tab(pitch: u8) -> Option<(usize, u8)> {
 }
 
 /// Guitar tablature of the melody: six lines, fret numbers placed by time.
-pub fn tablature(ui: &mut Ui, song: &Song, current_tick: u32, follow: bool) {
+/// Same conventions as [`staff`].
+pub fn tablature(ui: &mut Ui, song: &Song, form_bar: &dyn Fn(u16) -> u16, current_tick: u32, follow: bool) -> Option<u32> {
     if song.melody.is_empty() {
         ui.label("Pas de mélodie à tabuler.");
-        return;
+        return None;
     }
-    let line_gap = 16.0f32;
-    let px_per_tick = 0.2f32;
-    let total_ticks = song
-        .melody
-        .iter()
-        .map(|n| n.tick + n.dur)
-        .max()
-        .unwrap_or(0)
-        .max(TICKS_PER_BAR);
-    let left_pad = 26.0f32;
-    let width = left_pad + total_ticks as f32 * px_per_tick + 40.0;
-    let top = 24.0f32;
-    let height = top + 5.0 * line_gap + 30.0;
-    let (resp, painter) = ui.allocate_painter(Vec2::new(width, height), Sense::hover());
-    let o = resp.rect.min;
-    painter.rect_filled(resp.rect, 0.0, PAPER);
+    let small = ui.available_width() < 560.0;
+    let (gap, font) = if small { (16.0f32, 15.0) } else { (21.0, 19.0) };
+    let top = gap * 0.5;
+    let sys = Systems::new(ui, song, top + 5.0 * gap + 14.0, if small { 26.0 } else { 34.0 });
+    sys.background(song, form_bar, current_tick, 0..6, top, gap);
 
-    // Cull off-screen columns (see staff()): the tab scrolls sideways over
-    // hundreds of notes; only the visible ones are worth tessellating.
-    let clip = painter.clip_rect();
-    let x_visible = |x: f32| x >= clip.min.x - 12.0 && x <= clip.max.x + 12.0;
-
-    let x_of = |tick: u32| o.x + left_pad + tick as f32 * px_per_tick;
-    let y_of = |string: usize| o.y + top + string as f32 * line_gap;
-
-    // Six string lines + "TAB" label.
-    let line_stroke = Stroke::new(1.0, Color32::from_gray(110));
-    for s in 0..6 {
-        painter.hline(o.x + 8.0..=o.x + width - 8.0, y_of(s), line_stroke);
+    let p = &sys.painter;
+    for row in (0..sys.bars.div_ceil(sys.per_row)).filter(|&r| sys.row_visible(r)) {
+        for (i, l) in ["T", "A", "B"].iter().enumerate() {
+            let y = sys.body_top(row) + top + (1.3 + i as f32 * 1.2) * gap;
+            p.text(Pos2::new(sys.origin.x + 16.0, y), Align2::CENTER_CENTER, *l, FontId::proportional(gap * 0.95), INK);
+        }
     }
-    painter.text(
-        Pos2::new(o.x + 10.0, o.y + top + 2.5 * line_gap),
-        Align2::LEFT_CENTER,
-        "TAB",
-        FontId::monospace(13.0),
-        Color32::from_gray(120),
-    );
-
-    // Barlines.
-    let bars = (total_ticks + TICKS_PER_BAR - 1) / TICKS_PER_BAR;
-    for b in 0..=bars {
-        let x = x_of(b * TICKS_PER_BAR);
-        if !x_visible(x) {
+    let now = current_tick / TICKS_PER_BAR;
+    for n in &song.melody {
+        let row = sys.row_of(n.tick);
+        if !sys.row_visible(row) {
             continue;
         }
-        painter.vline(x, y_of(0)..=y_of(5), Stroke::new(1.0, Color32::from_gray(150)));
+        let Some((string, fret)) = pitch_to_tab(n.pitch) else { continue };
+        // High string at the top.
+        let pos = Pos2::new(sys.x_of(n.tick), sys.body_top(row) + top + (5 - string) as f32 * gap);
+        let playing = current_tick >= n.tick && current_tick < n.tick + n.dur;
+        let g = p.layout_no_wrap(fret.to_string(), FontId::monospace(font), if playing { ACCENT } else { INK });
+        let r = Align2::CENTER_CENTER.anchor_size(pos, g.size());
+        // Hide the string behind the number.
+        let back = if n.tick / TICKS_PER_BAR == now { NOW } else { PAPER };
+        p.rect_filled(r.shrink2(Vec2::new(-1.0, 3.0)), 0.0, back);
+        p.galley(r.min, g, INK);
     }
-
-    // Fret numbers.
-    for n in &song.melody {
-        if let Some((string, fret)) = pitch_to_tab(n.pitch) {
-            let x = x_of(n.tick);
-            if !x_visible(x) {
-                continue;
-            }
-            let y = y_of(5 - string); // draw high string at top
-            let playing = current_tick >= n.tick && current_tick < n.tick + n.dur;
-            let col = if playing { ACCENT } else { INK };
-            // White pad behind the number so the string line doesn't cross it.
-            let txt = fret.to_string();
-            let r = painter.text(
-                Pos2::new(x, y),
-                Align2::CENTER_CENTER,
-                &txt,
-                FontId::monospace(13.0),
-                col,
-            );
-            painter.rect_filled(r.expand2(Vec2::new(1.0, 0.0)), 0.0, PAPER);
-            painter.text(
-                Pos2::new(x, y),
-                Align2::CENTER_CENTER,
-                &txt,
-                FontId::monospace(13.0),
-                col,
-            );
-        }
-    }
-
-    if current_tick > 0 && current_tick < total_ticks {
-        let x = x_of(current_tick);
-        painter.vline(x, y_of(0) - 6.0..=y_of(5) + 6.0, Stroke::new(1.5, ACCENT));
-        if follow {
-            follow_into_view(ui, Rect::from_min_max(Pos2::new(x, o.y), Pos2::new(x + 1.0, o.y + height)), true);
-        }
-    }
+    sys.cursor(ui, current_tick, follow);
+    sys.clicked
 }
 
 // ---- Chord diagrams -------------------------------------------------------
